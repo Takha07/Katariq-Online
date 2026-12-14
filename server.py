@@ -1,0 +1,465 @@
+# -*- coding: utf-8 -*-
+"""
+Катарик онлайн — сервер.
+
+Друзья открывают сайт с телефона, вводят ник, один создаёт комнату,
+остальные входят по коду из 4 букв. Пустые места занимают боты.
+Никаких аккаунтов и личных данных: только ник, и тот живёт, пока жива комната.
+
+Запуск на своём компьютере:
+    pip install -r requirements.txt
+    python server.py
+и открыть http://localhost:8080 (с телефона в той же Wi-Fi сети — http://IP-компьютера:8080).
+
+На хостинге порт берётся из переменной окружения PORT.
+"""
+
+import asyncio
+import json
+import os
+import random
+import secrets
+import time
+
+from aiohttp import web, WSMsgType
+
+import katariq_rules as R
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, 'static')
+
+SEATS = 3
+BOT_DELAY = 1.1            # пауза перед ходом бота, сек.
+AWAY_GRACE = 45            # сколько ждём отключившегося игрока, потом за него ходит бот
+ROOM_TTL = 3 * 3600        # пустую комнату удаляем через 3 часа
+CODE_LETTERS = 'АБВГДЕЖИКЛМНПРСТУФХЦЧШЭЮЯ'  # без похожих на цифры и друг на друга
+BOT_NAMES = ['Арман', 'Дана', 'Ерлан', 'Айгерим', 'Тимур', 'Мира', 'Санжар', 'Алия']
+MAX_NICK = 16
+MAX_LOG = 40
+
+rooms = {}
+
+
+def clean_nick(text):
+    text = ' '.join(str(text or '').split())[:MAX_NICK]
+    return ''.join(ch for ch in text if ch.isprintable())
+
+
+def card_json(card):
+    if card.is_joker:
+        return {'id': card.uid, 'joker': True, 'color': card.joker_color}
+    return {'id': card.uid, 'r': card.rank, 'rank': R.rank_label(card.rank), 'suit': card.suit,
+            'red': card.is_red}
+
+
+class Seat:
+    def __init__(self, name, is_bot, token=None):
+        self.name = name
+        self.is_bot = is_bot
+        self.token = token
+        self.conn = None           # открытое соединение (у ботов — нет)
+        self.away_since = None     # когда отключился
+        self.left = False          # сам вышел из идущей партии — за него ходит бот
+
+    @property
+    def ws(self):
+        return self.conn.ws if self.conn is not None else None
+
+    @property
+    def online(self):
+        return self.is_bot or self.ws is not None
+
+
+class Room:
+    def __init__(self, code):
+        self.code = code
+        self.seats = []            # Seat; индекс места = номер игрока в партии
+        self.host = 0
+        self.game = None
+        self.log = []
+        self.losses = []           # сколько раз каждый место остался последним
+        self.games_played = 0
+        self.first = 0             # кто начинает следующую партию
+        self.task = None           # отложенный ход бота / за отключившегося
+        self.touched = time.time()
+        self.last_event = None     # последнее действие — для анимации на телефоне
+        self.seq = 0               # номер последнего действия
+
+    # ---------- рассылка
+
+    def state_for(self, idx):
+        g = self.game
+        players = []
+        for i, s in enumerate(self.seats):
+            p = {'name': s.name, 'bot': s.is_bot, 'online': s.online, 'left': s.left,
+                 'host': i == self.host, 'losses': self.losses[i] if i < len(self.losses) else 0}
+            if g:
+                gp = g.players[i]
+                p['cards'] = len(gp.hand)
+                p['passed'] = i in g.passed
+                p['place'] = g.finished.index(i) + 1 if i in g.finished else None
+            players.append(p)
+        st = {'type': 'state', 'code': self.code, 'you': idx, 'players': players,
+              'phase': 'lobby' if g is None else ('over' if g.over else 'play'),
+              'gamesPlayed': self.games_played, 'log': self.log[-MAX_LOG:],
+              'event': self.last_event, 'seq': self.seq}
+        if g:
+            st['hand'] = [card_json(c) for c in g.players[idx].hand]
+            st['turn'] = None if g.over else g.turn
+            st['table'] = None
+            if g.current is not None:
+                st['table'] = {'cards': [card_json(c) for c in g.current.cards],
+                               'owner': g.owner, 'text': g.current.describe()}
+            mine = not g.over and g.turn == idx
+            st['canPass'] = mine and g.can_pass(idx)
+            st['mustPass'] = st['canPass']      # побить нечем
+            st['finished'] = list(g.finished)
+        return st
+
+    async def broadcast(self):
+        self.touched = time.time()
+        for i, s in enumerate(self.seats):
+            if s.ws is not None:
+                await send(s.ws, self.state_for(i))
+
+    def add_log(self, text, kind='info'):
+        self.log.append({'t': text, 'k': kind})
+        del self.log[:-MAX_LOG]
+
+    # ---------- партия
+
+    def start_game(self):
+        for i, s in enumerate(self.seats):
+            if s.left:  # ушедших заменяем ботами
+                self.seats[i] = Seat(s.name + ' (бот)', True)
+        while len(self.seats) < SEATS:
+            used = {s.name for s in self.seats}
+            name = next((n for n in random.sample(BOT_NAMES, len(BOT_NAMES)) if n not in used), 'Бот')
+            self.seats.append(Seat(name, True))
+        while len(self.losses) < SEATS:
+            self.losses.append(0)
+        self.game = R.Game([s.name for s in self.seats], [s.is_bot for s in self.seats],
+                           first=self.first % SEATS)
+        self.log = []
+        self.seq += 1
+        self.last_event = {'kind': 'deal'}
+        self.add_log(f'Новая партия. Начинает {self.seats[self.game.turn].name}.', 'sys')
+
+    def apply_events(self, events):
+        g = self.game
+        self.seq += 1
+        for ev in events:
+            kind = ev[0]
+            if kind == 'play':
+                _, i, combo = ev
+                self.add_log(f'{self.seats[i].name}: {combo.describe()}', 'play')
+                self.last_event = {'kind': 'play', 'who': i, 'type': combo.type}
+            elif kind == 'pass':
+                self.add_log(f'{self.seats[ev[1]].name}: пас', 'pass')
+                self.last_event = {'kind': 'pass', 'who': ev[1]}
+            elif kind == 'out':
+                _, i, place = ev
+                self.add_log(f'{self.seats[i].name} вышел — {place} место!', 'out')
+            elif kind == 'reset':
+                _, leader, combo, owner = ev
+                self.add_log(f'Все спасовали. Новый круг начинает {self.seats[leader].name}.', 'sys')
+                self.last_event = {'kind': 'reset', 'who': leader}
+            elif kind == 'over':
+                order = ev[1]
+                loser = order[-1]
+                self.losses[loser] += 1
+                self.games_played += 1
+                self.first = self.first + 1
+                self.add_log(f'Партия окончена. Остался с картами: {self.seats[loser].name}.', 'over')
+                self.last_event = {'kind': 'over', 'loser': loser}
+        return g
+
+    def schedule(self):
+        """Если сейчас ход бота или отключившегося игрока — ходим за него чуть позже."""
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+        self.task = None
+        g = self.game
+        if g is None or g.over:
+            return
+        seat = self.seats[g.turn]
+        if seat.is_bot or seat.left:
+            delay = BOT_DELAY
+        elif seat.ws is None:
+            waited = time.time() - (seat.away_since or time.time())
+            delay = max(1.5, AWAY_GRACE - waited)
+        else:
+            return
+        self.task = asyncio.get_running_loop().create_task(self._auto_move(g.turn, delay))
+
+    async def _auto_move(self, idx, delay):
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            return
+        g = self.game
+        if g is None or g.over or g.turn != idx:
+            return
+        seat = self.seats[idx]
+        if not seat.is_bot and seat.ws is not None:
+            return  # вернулся — пусть ходит сам
+        move = g.bot_move(idx)
+        events = g.pass_turn(idx) if move is None else g.play(idx, move.cards)
+        if not seat.is_bot:
+            self.add_log(f'{seat.name} не в сети — за него сходил бот.', 'sys')
+        self.apply_events(events)
+        self.task = None
+        self.schedule()
+        await self.broadcast()
+
+
+async def send(ws, data):
+    try:
+        await ws.send_str(json.dumps(data, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def new_code():
+    for _ in range(1000):
+        code = ''.join(random.choice(CODE_LETTERS) for _ in range(4))
+        if code not in rooms:
+            return code
+    raise RuntimeError('нет свободных кодов')
+
+
+def norm_code(code):
+    code = str(code or '').strip().upper().replace('Ё', 'Е')
+    # если набрали латиницей похожие буквы — переводим
+    lat = {'A': 'А', 'B': 'В', 'E': 'Е', 'K': 'К', 'M': 'М', 'H': 'Н', 'P': 'Р', 'C': 'С', 'T': 'Т',
+           'X': 'Х', 'Y': 'У'}
+    return ''.join(lat.get(ch, ch) for ch in code)[:8]
+
+
+def cleanup_rooms():
+    now = time.time()
+    for code in list(rooms):
+        r = rooms[code]
+        if all(s.ws is None for s in r.seats) and now - r.touched > ROOM_TTL:
+            if r.task:
+                r.task.cancel()
+            del rooms[code]
+
+
+# ---------- соединение с телефоном
+
+class Conn:
+    def __init__(self, ws):
+        self.ws = ws
+        self.room = None
+        self.idx = None
+
+    async def error(self, text):
+        await send(self.ws, {'type': 'error', 'text': text})
+
+    def seat(self):
+        return self.room.seats[self.idx]
+
+    async def attach(self, room, idx):
+        seat = room.seats[idx]
+        if seat.conn is not None and seat.conn is not self:
+            old = seat.conn
+            seat.conn = None
+            old.room = old.idx = None
+            await send(old.ws, {'type': 'kicked', 'text': 'Ты зашёл в эту комнату с другого окна.'})
+            await old.ws.close()
+        if self.room is not None and (self.room is not room or self.idx != idx):
+            await self.detach(leaving=True)
+        self.room, self.idx = room, idx
+        seat.conn = self
+        seat.away_since = None
+        await send(self.ws, {'type': 'joined', 'code': room.code, 'token': seat.token, 'you': idx})
+        room.schedule()
+        await room.broadcast()
+
+    async def handle(self, msg):
+        t = msg.get('type')
+        if t == 'create':
+            nick = clean_nick(msg.get('nick'))
+            if not nick:
+                return await self.error('Напиши ник')
+            cleanup_rooms()
+            room = Room(new_code())
+            rooms[room.code] = room
+            room.seats.append(Seat(nick, False, secrets.token_urlsafe(12)))
+            room.add_log(f'{nick} создал комнату.', 'sys')
+            return await self.attach(room, 0)
+
+        if t == 'join':
+            nick = clean_nick(msg.get('nick'))
+            room = rooms.get(norm_code(msg.get('code')))
+            if not nick:
+                return await self.error('Напиши ник')
+            if room is None:
+                return await self.error('Комнаты с таким кодом нет')
+            token = msg.get('token')
+            for i, s in enumerate(room.seats):  # уже сидел здесь — возвращаем на место
+                if token and s.token == token:
+                    return await self.attach(room, i)
+            if any(s.name.lower() == nick.lower() for s in room.seats):
+                nick = (nick[:MAX_NICK - 2] + ' 2')
+            seat = Seat(nick, False, secrets.token_urlsafe(12))
+            if room.game is None:
+                if len(room.seats) >= SEATS:
+                    return await self.error('Комната полная')
+                room.seats.append(seat)
+                where = len(room.seats) - 1
+            else:
+                # между партиями можно сесть на место бота
+                bots = [i for i, s in enumerate(room.seats) if s.is_bot]
+                if not room.game.over:
+                    return await self.error('Партия уже идёт — зайди, когда она закончится')
+                if not bots:
+                    return await self.error('Комната полная')
+                where = bots[0]
+                room.seats[where] = seat
+            room.add_log(f'{nick} зашёл в комнату.', 'sys')
+            return await self.attach(room, where)
+
+        if t == 'rejoin':
+            room = rooms.get(norm_code(msg.get('code')))
+            token = msg.get('token')
+            if room:
+                for i, s in enumerate(room.seats):
+                    if token and s.token == token:
+                        return await self.attach(room, i)
+            return await send(self.ws, {'type': 'gone'})
+
+        if self.room is None:
+            return await self.error('Сначала зайди в комнату')
+        room, idx = self.room, self.idx
+
+        if t == 'leave':
+            await self.detach(leaving=True)
+            return await send(self.ws, {'type': 'left'})
+
+        if t == 'start':
+            if idx != room.host and room.seats[room.host].online:
+                return await self.error('Начать может только тот, кто создал комнату')
+            if room.game is not None and not room.game.over:
+                return await self.error('Партия уже идёт')
+            room.start_game()
+            room.schedule()
+            return await room.broadcast()
+
+        g = room.game
+        if g is None:
+            return await self.error('Партия ещё не началась')
+
+        if t == 'play':
+            ids = msg.get('cards') or []
+            if not isinstance(ids, list):
+                return await self.error('Не понял, какие карты')
+            hand = {c.uid: c for c in g.players[idx].hand}
+            try:
+                cards = [hand[int(x)] for x in ids]
+            except (KeyError, ValueError, TypeError):
+                return await self.error('Этих карт нет в руке')
+            try:
+                events = g.play(idx, cards)
+            except R.GameError as e:
+                return await self.error(str(e))
+            room.apply_events(events)
+            room.schedule()
+            return await room.broadcast()
+
+        if t == 'pass':
+            try:
+                events = g.pass_turn(idx)
+            except R.GameError as e:
+                return await self.error(str(e))
+            room.apply_events(events)
+            room.schedule()
+            return await room.broadcast()
+
+        if t == 'hint':
+            if g.over or g.turn != idx:
+                return await self.error('Сейчас не твой ход')
+            move = g.bot_move(idx)
+            ids = [] if move is None else [c.uid for c in move.cards]
+            return await send(self.ws, {'type': 'hint', 'cards': ids})
+
+        return await self.error('Неизвестная команда')
+
+    async def detach(self, leaving=False):
+        room = self.room
+        if room is None:
+            return
+        idx = self.idx
+        seat = room.seats[idx]
+        if seat.conn is self:
+            seat.conn = None
+            seat.away_since = time.time()
+        self.room = self.idx = None
+        if leaving and room.game is None:
+            # в лобби просто освобождаем место
+            room.seats.pop(idx)
+            room.add_log(f'{seat.name} вышел из комнаты.', 'sys')
+            if not any(not s.is_bot for s in room.seats):
+                del rooms[room.code]
+                return
+            if room.host == idx or room.host >= len(room.seats):
+                room.host = 0
+            elif room.host > idx:
+                room.host -= 1
+            for i, s in enumerate(room.seats):
+                if s.conn is not None:
+                    s.conn.idx = i
+                    await send(s.ws, {'type': 'joined', 'code': room.code, 'token': s.token, 'you': i})
+        elif leaving:
+            seat.left, seat.token = True, None
+            room.add_log(f'{seat.name} вышел. Дальше за него играет бот.', 'sys')
+        room.schedule()
+        await room.broadcast()
+
+
+async def ws_handler(request):
+    ws = web.WebSocketResponse(heartbeat=25, max_msg_size=8192)
+    await ws.prepare(request)
+    conn = Conn(ws)
+    try:
+        async for m in ws:
+            if m.type != WSMsgType.TEXT:
+                continue
+            try:
+                msg = json.loads(m.data)
+                if not isinstance(msg, dict):
+                    raise ValueError
+            except ValueError:
+                continue
+            if msg.get('type') == 'ping':
+                await send(ws, {'type': 'pong'})
+                continue
+            await conn.handle(msg)
+    finally:
+        await conn.detach()
+    return ws
+
+
+async def index(request):
+    return web.FileResponse(os.path.join(STATIC, 'index.html'),
+                            headers={'Cache-Control': 'no-cache'})
+
+
+async def health(request):
+    return web.Response(text='ok')
+
+
+def make_app():
+    app = web.Application()
+    app.router.add_get('/', index)
+    app.router.add_get('/ws', ws_handler)
+    app.router.add_get('/health', health)
+    app.router.add_static('/static/', STATIC)
+    return app
+
+
+if __name__ == '__main__':
+    port = int(os.environ.get('PORT', 8080))
+    print(f'Катарик онлайн: http://localhost:{port}')
+    web.run_app(make_app(), host='0.0.0.0', port=port, print=None)
