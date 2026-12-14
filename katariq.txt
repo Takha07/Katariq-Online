@@ -1,0 +1,1203 @@
+# -*- coding: utf-8 -*-
+"""
+КАТАРИК — карточная игра на троих: ты против двух ботов.
+
+Запуск:  python katariq.py
+Нужен только обычный Python 3 (tkinter входит в стандартную установку на Windows).
+
+Правила
+-------
+* 54 карты: от 2 до туза в четырёх мастях и 2 джокера. Раздаются все, по 18.
+* Старшинство: 4 < 5 < … < 10 < J < Q < K < A < 2 < 3, джокер — самая старшая одиночная.
+  Катарик и цепочка пар идут по этому же порядку: …Q-K-A-2-3 можно, а «через край» 3-4 нельзя.
+* Цель — избавиться от карт. Кто остался с картами последним, тот проиграл.
+* Ходы: одиночная, пара, тройка, бомба (4 одинаковые), катарик (4+ карты подряд),
+  цепочка пар (3+ пары подряд). Джокер ходит только одиночной картой.
+* Бить нужно той же комбинацией, но старше; катарик и цепочку пар — той же длины.
+  Тройка бьёт одиночную, пару, катарик и цепочку пар. Бомба бьёт всё,
+  а её саму — только старшая бомба.
+* Можешь побить — обязан ходить. Все спасовали — новый круг, ходит тот, кто сыграл
+  последним (если он уже вышел — следующий за ним).
+
+Клавиши: Enter — сходить, Пробел — пас, Esc — сбросить выбор, H — подсказка.
+Проверки правил: python test_katariq.py (файл лежит рядом).
+
+Файл разделён на две части: ПРАВИЛА (без графики, их можно переиспользовать,
+например в онлайн-версии) и ГРАФИКА (окно на tkinter).
+"""
+
+import random
+from collections import Counter
+
+# ===========================================================================
+#                                ПРАВИЛА
+# ===========================================================================
+
+# Ранг карты — её сила: 4..10, J=11, Q=12, K=13, A=14, двойка=15, тройка=16 (самые старшие).
+TWO, THREE = 15, 16
+RANK_NAMES = {11: 'J', 12: 'Q', 13: 'K', 14: 'A', TWO: '2', THREE: '3'}
+SUITS = ['♠', '♥', '♦', '♣']
+RED_SUITS = {'♥', '♦'}
+JOKER_STRENGTH = 1000
+JOKER_KEY = 'JOKER'
+
+TYPE_NAMES = {
+    'single': 'одиночная',
+    'pair': 'пара',
+    'triple': 'тройка',
+    'bomb': 'бомба',
+    'katarik': 'катарик',
+    'pair_sequence': 'цепочка пар',
+}
+
+
+def rank_label(rank):
+    return RANK_NAMES.get(rank, str(rank))
+
+
+class Card:
+    __slots__ = ('suit', 'rank', 'is_joker', 'uid', 'joker_color')
+
+    def __init__(self, suit, rank, is_joker=False, uid=0, joker_color='red'):
+        self.suit = suit
+        self.rank = rank
+        self.is_joker = is_joker
+        self.uid = uid
+        self.joker_color = joker_color
+
+    @property
+    def key(self):
+        """Ключ для сравнения «по номиналу»: ранг или JOKER."""
+        return JOKER_KEY if self.is_joker else self.rank
+
+    @property
+    def is_red(self):
+        if self.is_joker:
+            return self.joker_color == 'red'
+        return self.suit in RED_SUITS
+
+    def sort_key(self):
+        if self.is_joker:
+            return (JOKER_STRENGTH, 0 if self.joker_color == 'red' else 1)
+        return (self.rank, SUITS.index(self.suit))
+
+    def __str__(self):
+        if self.is_joker:
+            return 'Джокер'
+        return f"{rank_label(self.rank)}{self.suit}"
+
+    __repr__ = __str__
+
+
+def make_deck(rng=None):
+    deck = []
+    uid = 0
+    for suit in SUITS:
+        for rank in range(4, THREE + 1):  # от четвёрки до тройки
+            deck.append(Card(suit, rank, uid=uid))
+            uid += 1
+    deck.append(Card(None, None, True, uid=uid, joker_color='red'))
+    deck.append(Card(None, None, True, uid=uid + 1, joker_color='black'))
+    (rng or random).shuffle(deck)
+    return deck
+
+
+class Combo:
+    def __init__(self, type_, cards):
+        self.type = type_
+        self.cards = sorted(cards, key=Card.sort_key)
+        self.strength = self._strength()
+
+    def _strength(self):
+        top = self.cards[-1]
+        if top.is_joker:
+            return JOKER_STRENGTH
+        if self.type in ('triple', 'bomb', 'pair'):
+            return self.cards[0].rank
+        return top.rank  # single, katarik, pair_sequence — по старшей карте
+
+    @property
+    def has_joker(self):
+        return any(c.is_joker for c in self.cards)
+
+    @property
+    def low(self):
+        return self.cards[0].rank if not self.cards[0].is_joker else JOKER_STRENGTH
+
+    def describe(self):
+        t = self.type
+        if t == 'single':
+            if self.cards[0].is_joker:
+                return 'джокер'
+            return f"одиночная {rank_label(self.cards[0].rank)}"
+        if t in ('pair', 'triple', 'bomb'):
+            return f"{TYPE_NAMES[t]} {rank_label(self.cards[0].rank)}"
+        lo, hi = rank_label(self.cards[0].rank), rank_label(self.cards[-1].rank)
+        return f"{TYPE_NAMES[t]} {lo}–{hi}"
+
+    def keys(self):
+        return Counter(c.key for c in self.cards)
+
+    def __repr__(self):
+        return f"Combo({self.type}, {self.cards})"
+
+
+def determine_type(cards):
+    """Тип комбинации по набору карт. Порядок выбора не важен."""
+    if not cards:
+        return 'invalid'
+    n = len(cards)
+    if n == 1:
+        return 'single'
+    if any(c.is_joker for c in cards):
+        return 'invalid'  # джокер ходит только одиночной картой
+    ranks = sorted(c.rank for c in cards)
+    distinct = sorted(set(ranks))
+    if len(distinct) == 1:  # одинаковые: бомбу проверяем раньше цепочки пар
+        return {2: 'pair', 3: 'triple', 4: 'bomb'}.get(n, 'invalid')
+    consecutive = all(b == a + 1 for a, b in zip(distinct, distinct[1:]))
+    if not consecutive:
+        return 'invalid'
+    if n >= 4 and len(distinct) == n:
+        return 'katarik'
+    counts = Counter(ranks)
+    if len(distinct) >= 3 and all(counts[r] == 2 for r in distinct):
+        return 'pair_sequence'
+    return 'invalid'
+
+
+def make_combo(cards):
+    t = determine_type(cards)
+    return None if t == 'invalid' else Combo(t, list(cards))
+
+
+def can_beat(new, curr):
+    """Можно ли сыграть комбинацию new поверх curr (curr=None — свой круг)."""
+    if new is None:
+        return False
+    if curr is None:
+        return True
+    if new.type == 'bomb':
+        return curr.type != 'bomb' or new.strength > curr.strength
+    if curr.type == 'bomb':
+        return False
+    if new.type == 'triple':
+        if curr.type == 'triple':
+            return new.strength > curr.strength
+        return True  # тройка бьёт одиночную, пару, катарик и цепочку пар
+    if new.type != curr.type:
+        return False
+    if new.type in ('katarik', 'pair_sequence') and len(new.cards) != len(curr.cards):
+        return False
+    return new.strength > curr.strength
+
+
+def _runs(ranks, min_len):
+    """Все отрезки подряд идущих рангов длины >= min_len."""
+    ranks = sorted(set(ranks))
+    out = []
+    for i in range(len(ranks)):
+        seq = [ranks[i]]
+        for j in range(i + 1, len(ranks)):
+            if ranks[j] != seq[-1] + 1:
+                break
+            seq.append(ranks[j])
+            if len(seq) >= min_len:
+                out.append(list(seq))
+    return out
+
+
+def all_combos(hand):
+    """Все комбинации, которые можно собрать из руки (по одной на каждый вариант номиналов)."""
+    by_rank = {}
+    jokers = []
+    for c in sorted(hand, key=Card.sort_key):
+        if c.is_joker:
+            jokers.append(c)
+        else:
+            by_rank.setdefault(c.rank, []).append(c)
+    combos = []
+    for rank in sorted(by_rank):
+        cards = by_rank[rank]
+        combos.append(Combo('single', cards[:1]))
+        if len(cards) >= 2:
+            combos.append(Combo('pair', cards[:2]))
+        if len(cards) >= 3:
+            combos.append(Combo('triple', cards[:3]))
+        if len(cards) >= 4:
+            combos.append(Combo('bomb', cards[:4]))
+    if jokers:
+        combos.append(Combo('single', jokers[:1]))
+    for seq in _runs(by_rank.keys(), 4):
+        combos.append(Combo('katarik', [by_rank[r][0] for r in seq]))
+    pair_ranks = [r for r, cs in by_rank.items() if len(cs) >= 2]
+    for seq in _runs(pair_ranks, 3):
+        cards = []
+        for r in seq:
+            cards.extend(by_rank[r][:2])
+        combos.append(Combo('pair_sequence', cards))
+    return combos
+
+
+def legal_moves(hand, curr):
+    return [c for c in all_combos(hand) if can_beat(c, curr)]
+
+
+def choose_move(hand, curr, opponent_min_cards=99):
+    """Ход бота (и подсказка для игрока). None — пас (только если побить нечем)."""
+    legal = legal_moves(hand, curr)
+    if not legal:
+        return None
+    for c in legal:  # можно выйти одним ходом — выходим
+        if len(c.cards) == len(hand):
+            return c
+    counts = Counter(c.key for c in hand)
+    weights = {2: 1, 3: 2, 4: 4}
+
+    def breaks(c):
+        """Насколько ход разбивает пары, тройки и бомбы в руке."""
+        used = c.keys()
+        return sum(weights.get(counts[k], 0) for k, n in used.items()
+                   if k != JOKER_KEY and n < counts[k])
+
+    danger = opponent_min_cards <= 2  # соперник почти вышел — играем жёстче
+    if curr is None:
+        def key(c):
+            return (c.has_joker, c.type == 'bomb',
+                    danger and len(c.cards) <= opponent_min_cards,
+                    c.low + 3 * breaks(c), -len(c.cards))
+    else:
+        def key(c):
+            beater = c.type != curr.type  # тройка или бомба вместо такой же комбинации
+            if danger:
+                return (c.type == 'bomb', c.has_joker and c.type != curr.type, breaks(c) >= 4,
+                        -c.strength if not beater else 0, len(c.cards))
+            return (c.has_joker, c.type == 'bomb', beater, breaks(c), c.strength, len(c.cards))
+    return min(legal, key=key)
+
+
+class GameError(Exception):
+    pass
+
+
+class Player:
+    def __init__(self, name, is_bot):
+        self.name = name
+        self.is_bot = is_bot
+        self.hand = []
+
+
+class Game:
+    """Состояние партии без всякой графики. Каждое действие возвращает список событий:
+    ('play', i, combo), ('pass', i), ('out', i, место), ('reset', ведущий, combo, владелец),
+    ('over', порядок_выхода)."""
+
+    def __init__(self, names, bots, rng=None, first=0):
+        self.rng = rng or random.Random()
+        self.players = [Player(n, b) for n, b in zip(names, bots)]
+        deck = make_deck(self.rng)
+        for i, card in enumerate(deck):
+            self.players[i % len(self.players)].hand.append(card)
+        for p in self.players:
+            p.hand.sort(key=Card.sort_key)
+        self.turn = first
+        self.current = None       # комбинация на столе
+        self.owner = None         # кто её сыграл
+        self.passed = set()       # кто спасовал после последнего хода
+        self.finished = []        # порядок выхода (последний — проигравший)
+        self.over = False
+
+    # --- вспомогательное
+    def active(self):
+        return [i for i, p in enumerate(self.players) if p.hand]
+
+    def next_active(self, i):
+        """Следующий игрок, у которого ещё есть карты (игроков без карт пропускаем)."""
+        n = len(self.players)
+        for step in range(1, n + 1):
+            j = (i + step) % n
+            if self.players[j].hand:
+                return j
+        return i
+
+    def legal(self, i=None):
+        i = self.turn if i is None else i
+        return legal_moves(self.players[i].hand, self.current)
+
+    def can_pass(self, i=None):
+        i = self.turn if i is None else i
+        return self.current is not None and not self.legal(i)
+
+    def opponent_min_cards(self, i):
+        others = [len(p.hand) for j, p in enumerate(self.players) if j != i and p.hand]
+        return min(others) if others else 99
+
+    def bot_move(self, i=None):
+        i = self.turn if i is None else i
+        return choose_move(self.players[i].hand, self.current, self.opponent_min_cards(i))
+
+    # --- действия
+    def play(self, i, cards):
+        if self.over:
+            raise GameError('Партия уже окончена')
+        if i != self.turn:
+            raise GameError('Сейчас не твой ход')
+        hand = self.players[i].hand
+        ids = {id(c) for c in cards}
+        if not cards or len(ids) != len(cards) or not ids <= {id(c) for c in hand}:
+            raise GameError('Этих карт нет в руке')
+        combo = make_combo(cards)
+        if combo is None:
+            raise GameError('Такой комбинации нет')
+        if not can_beat(combo, self.current):
+            raise GameError(f'Это не бьёт: {self.current.describe()}')
+        self.players[i].hand = [c for c in hand if id(c) not in ids]
+        self.current, self.owner, self.passed = combo, i, set()
+        events = [('play', i, combo)]
+        if not self.players[i].hand:
+            self.finished.append(i)
+            events.append(('out', i, len(self.finished)))
+        return events + self._advance(i)
+
+    def pass_turn(self, i):
+        if self.over:
+            raise GameError('Партия уже окончена')
+        if i != self.turn:
+            raise GameError('Сейчас не твой ход')
+        if self.current is None:
+            raise GameError('Ты начинаешь круг — пасовать нельзя')
+        if self.legal(i):
+            raise GameError('Есть чем побить — пасовать нельзя')
+        self.passed.add(i)
+        return [('pass', i)] + self._advance(i)
+
+    def _advance(self, i):
+        active = self.active()
+        if len(active) <= 1:
+            self.finished.extend(active)
+            self.over = True
+            return [('over', list(self.finished))]
+        responders = [p for p in active if p != self.owner]
+        if self.current is not None and all(p in self.passed for p in responders):
+            leader = self.owner if self.players[self.owner].hand else self.next_active(self.owner)
+            event = ('reset', leader, self.current, self.owner)
+            self.current, self.passed, self.turn = None, set(), leader
+            return [event]
+        self.turn = self.next_active(i)
+        return []
+
+
+def simulate(seed=None, names=('Игрок', 'Бот 1', 'Бот 2'), max_steps=2000):
+    """Партия, где за всех ходят боты. Возвращает (игра, список событий). Нужна для проверок."""
+    game = Game(list(names), [True] * len(names), rng=random.Random(seed))
+    log = []
+    for _ in range(max_steps):
+        if game.over:
+            return game, log
+        move = game.bot_move()
+        if move is None:
+            log += game.pass_turn(game.turn)
+        else:
+            log += game.play(game.turn, move.cards)
+    raise RuntimeError('Партия не закончилась — зависание')
+
+
+# ===========================================================================
+#                                ГРАФИКА
+# ===========================================================================
+
+CW, CH = 78, 112            # размер карты
+BW, BH = 44, 64             # рубашки у ботов
+LOG_W = 300                 # ширина правой панели
+
+C = {
+    'bg': '#0a3323', 'felt_out': '#0f4f35', 'felt_in': '#1f8a58', 'rim': '#5b371b',
+    'rim_hi': '#8a5a2e', 'face': '#fffdf6', 'face_edge': '#cfc6b2', 'red': '#c62828',
+    'black': '#1c1c1c', 'back': '#8e1c1c', 'back_line': '#b13a3a', 'gold': '#e0b84f',
+    'glow': '#ffd54f', 'sel': '#29b6f6', 'shadow': '#072a1c', 'text': '#f3f7f4',
+    'muted': '#9fc2b0', 'panel': '#082519', 'panel_edge': '#164a33', 'btn': '#f2b632',
+    'btn_hi': '#ffcb4d', 'btn_text': '#2b1d00', 'btn2': '#1f6e4b', 'btn2_hi': '#2a8a5f',
+    'off': '#3d5a4c', 'off_text': '#8aa596', 'bubble': '#fff3c4', 'bad': '#ff8a80',
+    'good': '#b9f6ca', 'human': '#ffd54f', 'bot1': '#80d8ff', 'bot2': '#ff9ecb',
+}
+
+BOT_NAMES = ['Арман', 'Дана', 'Ерлан', 'Айгерим', 'Тимур', 'Мира', 'Санжар', 'Алия']
+
+
+def rr_points(x1, y1, x2, y2, r):
+    """Точки скруглённого прямоугольника для create_polygon(smooth=True)."""
+    return [x1 + r, y1, x1 + r, y1, x2 - r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y1 + r,
+            x2, y2 - r, x2, y2 - r, x2, y2, x2 - r, y2, x2 - r, y2, x1 + r, y2, x1 + r, y2,
+            x1, y2, x1, y2 - r, x1, y2 - r, x1, y1 + r, x1, y1 + r, x1, y1]
+
+
+def mix(c1, c2, t):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return '#%02x%02x%02x' % tuple(int(a[k] + (b[k] - a[k]) * t) for k in range(3))
+
+
+class KatariqApp:
+    def __init__(self, root):
+        import tkinter as tk
+        import tkinter.font as tkfont
+        self.tk = tk
+        self.root = root
+        root.title('Катарик')
+        root.configure(bg=C['bg'])
+        root.minsize(1060, 700)
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        w, h = min(1320, sw - 40), min(820, sh - 80)
+        root.geometry(f'{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2 - 20)}')
+
+        fams = set(tkfont.families(root))
+        self.fam = next((f for f in ('Segoe UI', 'Helvetica Neue', 'Arial', 'DejaVu Sans') if f in fams),
+                        'TkDefaultFont')
+        self.sym = next((f for f in ('Segoe UI Symbol', 'DejaVu Sans') if f in fams), self.fam)
+
+        self.cv = tk.Canvas(root, bg=C['bg'], highlightthickness=0)
+        self.cv.pack(fill='both', expand=True)
+        self.log = tk.Text(root, bg=C['panel'], fg=C['text'], bd=0, highlightthickness=0,
+                           wrap='word', font=(self.fam, -14), padx=6, pady=4, cursor='arrow',
+                           spacing1=2, spacing3=2)
+        for tag, color in (('human', C['human']), ('bot1', C['bot1']), ('bot2', C['bot2']),
+                           ('sys', C['muted']), ('good', C['good']), ('bad', C['bad'])):
+            self.log.tag_configure(tag, foreground=color)
+        self.log.tag_configure('round', foreground=C['muted'], justify='center',
+                               font=(self.fam, -12))
+        self.log.configure(state='disabled')
+        self.name_entry = tk.Entry(root, font=(self.fam, -20), justify='center', bd=0,
+                                   bg='#fffaf0', fg='#222', insertbackground='#222',
+                                   highlightthickness=2, highlightcolor=C['btn'],
+                                   highlightbackground=C['face_edge'])
+        self.name_entry.insert(0, 'Игрок')
+        self.name_entry.bind('<Return>', lambda e: self.start_game())
+
+        self.stats = {'games': 0, 'wins': 0, 'losses': 0}
+        self.game = None
+        self.player_name = 'Игрок'
+        self.selected = []
+        self.overlay = 'start'      # 'start' | 'rules' | 'end' | None
+        self.busy = False           # идёт анимация или ход бота
+        self.thinking = None        # индекс бота, который думает
+        self.hide_pile = False
+        self.fading = None          # (combo, owner) — закрытый круг, показывается секунду
+        self.flash = None           # (текст, цвет)
+        self.flash_job = None
+        self.after_jobs = []
+        self.size = (0, 0)
+        self.render_job = None
+
+        self.cv.bind('<Configure>', self.on_resize)
+        root.bind('<Return>', lambda e: self.on_play())
+        root.bind('<space>', lambda e: self.on_pass())
+        root.bind('<Escape>', lambda e: self.on_clear())
+        for key in ('<Key-h>', '<Key-H>', '<Key-Cyrillic_er>', '<Key-Cyrillic_ER>'):
+            root.bind(key, lambda e: self.on_hint())   # «р» — та же клавиша на русской раскладке
+        self.render()
+
+    # ------------------------------------------------------------ служебное
+    def later(self, ms, fn):
+        job = self.root.after(ms, fn)
+        self.after_jobs.append(job)
+        if len(self.after_jobs) > 300:
+            self.after_jobs = self.after_jobs[-100:]
+        return job
+
+    def cancel_all(self):
+        for job in self.after_jobs:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        self.after_jobs = []
+
+    def on_resize(self, event):
+        if (event.width, event.height) == self.size:
+            return
+        self.size = (event.width, event.height)
+        if self.render_job:
+            self.root.after_cancel(self.render_job)
+        self.render_job = self.root.after(40, self._resize_render)
+
+    def _resize_render(self):
+        self.render_job = None
+        if not self.cv.find_withtag('anim'):
+            self.render()
+
+    def font(self, size, bold=False, sym=False):
+        return (self.sym if sym else self.fam, -int(size), 'bold' if bold else 'normal')
+
+    def tag_for(self, i):
+        if self.game is None or not self.game.players[i].is_bot:
+            return 'human'
+        return 'bot1' if i == 1 else 'bot2'
+
+    def write_log(self, parts):
+        self.log.configure(state='normal')
+        for text, tag in parts:
+            self.log.insert('end', text, tag)
+        self.log.insert('end', '\n')
+        lines = int(self.log.index('end-1c').split('.')[0])
+        if lines > 400:  # журнал не растёт бесконечно
+            self.log.delete('1.0', f'{lines - 400}.0')
+        self.log.configure(state='disabled')
+        self.log.see('end')
+
+    def set_flash(self, text, color=None, ms=2200):
+        self.flash = (text, color or C['bad'])
+        if self.flash_job:
+            self.root.after_cancel(self.flash_job)
+        self.flash_job = self.root.after(ms, self._clear_flash)
+        self.render()
+
+    def _clear_flash(self):
+        self.flash, self.flash_job = None, None
+        if not self.cv.find_withtag('anim'):
+            self.render()
+
+    # ------------------------------------------------------------ геометрия
+    def geo(self):
+        W = max(self.cv.winfo_width(), 900)
+        H = max(self.cv.winfo_height(), 640)
+        tw = W - LOG_W
+        g = {'W': W, 'H': H, 'tw': tw, 'cx': tw / 2}
+        g['hand_y'] = H - CH - 26
+        g['btn_y'] = g['hand_y'] - 50
+        g['status_y'] = g['btn_y'] - 44
+        g['pile_y'] = min(H * 0.43, g['status_y'] - 40 - CH / 2) - CH / 2
+        g['seats'] = {1: (tw * 0.2, 92), 2: (tw * 0.8, 92)}
+        return g
+
+    def hand_positions(self, g, n):
+        if n == 0:
+            return []
+        maxw = g['tw'] - 70
+        step = CW + 8 if n == 1 else min(CW + 8, (maxw - CW) / (n - 1))
+        total = CW + step * (n - 1)
+        x0 = g['cx'] - total / 2
+        return [(x0 + k * step, g['hand_y']) for k in range(n)]
+
+    def pile_positions(self, g, n):
+        maxw = g['tw'] * 0.62
+        step = CW + 6 if n == 1 else min(CW + 6, (maxw - CW) / (n - 1))
+        total = CW + step * (n - 1)
+        x0 = g['cx'] - total / 2
+        return [(x0 + k * step, g['pile_y']) for k in range(n)]
+
+    def seat_card_origin(self, g, i):
+        sx, sy = g['seats'][i]
+        return (sx - CW / 2, sy + 40)
+
+    # ------------------------------------------------------------ рисование
+    def draw_table(self, g):
+        cv, tw, H = self.cv, g['tw'], g['H']
+        x1, y1, x2, y2 = 18, 30, tw - 18, H - 20
+        cv.create_oval(x1 + 6, y1 + 10, x2 + 6, y2 + 10, fill='#06241a', outline='')
+        cv.create_oval(x1, y1, x2, y2, fill=C['rim'], outline='#3a220f', width=2)
+        cv.create_oval(x1 + 5, y1 + 5, x2 - 5, y2 - 5, fill=C['rim_hi'], outline='')
+        cv.create_oval(x1 + 12, y1 + 12, x2 - 12, y2 - 12, fill=C['rim'], outline='')
+        fx1, fy1, fx2, fy2 = x1 + 20, y1 + 20, x2 - 20, y2 - 20
+        steps = 22
+        for k in range(steps):  # сукно с мягким градиентом к центру
+            t = k / (steps - 1)
+            dx = (fx2 - fx1) * 0.36 * t
+            dy = (fy2 - fy1) * 0.36 * t
+            cv.create_oval(fx1 + dx, fy1 + dy, fx2 - dx, fy2 - dy,
+                           fill=mix(C['felt_out'], C['felt_in'], t ** 0.8), outline='')
+        cv.create_oval(fx1 + 14, fy1 + 14, fx2 - 14, fy2 - 14, outline=mix(C['felt_out'], C['gold'], 0.25),
+                       width=1, dash=(6, 5))
+        cv.create_text(g['cx'], g['pile_y'] + CH / 2, text='КАТАРИК',
+                       font=self.font(64, True), fill=mix(C['felt_in'], '#ffffff', 0.08))
+
+    def draw_card(self, x, y, card, tags=(), glow=False, selected=False, dim=False):
+        cv = self.cv
+        tags = tuple(tags)
+        x2, y2 = x + CW, y + CH
+        cv.create_polygon(rr_points(x + 3, y + 5, x2 + 3, y2 + 5, 9), smooth=True,
+                          fill=C['shadow'], outline='', tags=tags)
+        if glow:
+            cv.create_polygon(rr_points(x - 4, y - 4, x2 + 4, y2 + 4, 12), smooth=True,
+                              fill='', outline=C['glow'], width=3, tags=tags)
+        face = '#e9e6dc' if dim else C['face']
+        cv.create_polygon(rr_points(x, y, x2, y2, 9), smooth=True, fill=face,
+                          outline=C['sel'] if selected else C['face_edge'],
+                          width=3 if selected else 1, tags=tags)
+        if card.is_joker:
+            col = C['red'] if card.joker_color == 'red' else C['black']
+            for k, ch in enumerate('JOKER'):
+                cv.create_text(x + 10, y + 13 + k * 13, text=ch, fill=col, font=self.font(12, True), tags=tags)
+                cv.create_text(x2 - 10, y2 - 13 - (4 - k) * 13, text=ch, fill=col,
+                               font=self.font(12, True), tags=tags)
+            cv.create_oval(x + 20, y + 30, x2 - 20, y2 - 30, outline=col, width=2, tags=tags)
+            cv.create_text(x + CW / 2, y + CH / 2, text='★', fill=col, font=self.font(40, sym=True), tags=tags)
+            return
+        col = C['red'] if card.is_red else C['black']
+        lab = rank_label(card.rank)
+        rsz = 17 if lab != '10' else 15
+        cv.create_text(x + 12, y + 15, text=lab, fill=col, font=self.font(rsz, True), tags=tags)
+        cv.create_text(x + 12, y + 33, text=card.suit, fill=col, font=self.font(15, sym=True), tags=tags)
+        try:
+            cv.create_text(x2 - 12, y2 - 15, text=lab, fill=col, font=self.font(rsz, True), angle=180, tags=tags)
+            cv.create_text(x2 - 12, y2 - 33, text=card.suit, fill=col, font=self.font(15, sym=True),
+                           angle=180, tags=tags)
+        except self.tk.TclError:  # старый Tk без поворота текста
+            cv.create_text(x2 - 12, y2 - 15, text=lab, fill=col, font=self.font(rsz, True), tags=tags)
+        mx, my = x + CW / 2 + 3, y + CH / 2
+        if card.rank in (11, 12, 13):
+            cv.create_rectangle(x + 24, y + 22, x2 - 18, y2 - 22, outline=mix(col, '#ffffff', 0.55), tags=tags)
+            cv.create_text(mx, my - 9, text=lab, fill=col, font=self.font(30, True), tags=tags)
+            cv.create_text(mx, my + 20, text=card.suit, fill=col, font=self.font(18, sym=True), tags=tags)
+        elif card.rank == 14:
+            cv.create_text(mx, my, text=card.suit, fill=col, font=self.font(50, sym=True), tags=tags)
+        else:
+            cv.create_text(mx, my, text=card.suit, fill=col, font=self.font(34, sym=True), tags=tags)
+
+    def draw_back(self, x, y, w=BW, h=BH, tags=()):
+        """Рубашка карты: красное поле, золотая рамка и ромб."""
+        cv = self.cv
+        cv.create_polygon(rr_points(x + 2, y + 3, x + w + 2, y + h + 3, 6), smooth=True,
+                          fill=C['shadow'], outline='', tags=tags)
+        cv.create_polygon(rr_points(x, y, x + w, y + h, 6), smooth=True, fill='#f5efe0',
+                          outline='#bfb59c', tags=tags)
+        ix1, iy1, ix2, iy2 = x + 4, y + 4, x + w - 4, y + h - 4
+        cv.create_rectangle(ix1, iy1, ix2, iy2, fill=C['back'], outline=C['gold'], tags=tags)
+        cv.create_rectangle(ix1 + 3, iy1 + 3, ix2 - 3, iy2 - 3, outline=C['back_line'], tags=tags)
+        mx, my = x + w / 2, y + h / 2
+        cv.create_polygon(mx, my - 13, mx + 9, my, mx, my + 13, mx - 9, my,
+                          fill=C['back_line'], outline=C['gold'], tags=tags)
+        cv.create_oval(mx - 4, my - 4, mx + 4, my + 4, fill=C['gold'], outline='', tags=tags)
+
+    def draw_button(self, x, y, w, h, text, cmd, style='primary', enabled=True, tag=None, small=False):
+        cv = self.cv
+        tag = tag or f'btn_{text}'
+        if not enabled:
+            fill, hi, fg = C['off'], C['off'], C['off_text']
+        elif style == 'primary':
+            fill, hi, fg = C['btn'], C['btn_hi'], C['btn_text']
+        else:
+            fill, hi, fg = C['btn2'], C['btn2_hi'], C['text']
+        x1, y1 = x - w / 2, y - h / 2
+        cv.create_polygon(rr_points(x1 + 2, y1 + 4, x1 + w + 2, y1 + h + 4, h / 2), smooth=True,
+                          fill=C['shadow'], outline='', tags=(tag,))
+        body = cv.create_polygon(rr_points(x1, y1, x1 + w, y1 + h, h / 2), smooth=True,
+                                 fill=fill, outline='', tags=(tag,))
+        cv.create_text(x, y, text=text, fill=fg, font=self.font(14 if small else 16, True), tags=(tag,))
+        if enabled:
+            cv.tag_bind(tag, '<Enter>', lambda e: (cv.itemconfigure(body, fill=hi), cv.configure(cursor='hand2')))
+            cv.tag_bind(tag, '<Leave>', lambda e: (cv.itemconfigure(body, fill=fill), cv.configure(cursor='')))
+            cv.tag_bind(tag, '<Button-1>', lambda e: (cv.configure(cursor=''), cmd()))
+
+    def draw_pill(self, x, y, text, fill, fg, size=13, anchor='center', tags=()):
+        cv = self.cv
+        t = cv.create_text(0, 0, text=text, font=self.font(size, True), fill=fg, tags=tags)
+        bx1, by1, bx2, by2 = cv.bbox(t)
+        w, h = bx2 - bx1 + 18, by2 - by1 + 8
+        if anchor == 'w':
+            x += w / 2
+        cv.coords(t, x, y)
+        p = cv.create_polygon(rr_points(x - w / 2, y - h / 2, x + w / 2, y + h / 2, h / 2), smooth=True,
+                              fill=fill, outline='', tags=tags)
+        cv.tag_raise(t, p)
+        return w
+
+    def draw_seat(self, g, i):
+        cv = self.cv
+        p = self.game.players[i]
+        sx, sy = g['seats'][i]
+        color = C['bot1'] if i == 1 else C['bot2']
+        my_turn = (not self.game.over and self.game.turn == i and p.hand)
+        if my_turn:
+            for k, wdt in ((14, 2), (9, 3)):
+                cv.create_oval(sx - 30 - k, sy - 30 - k, sx + 30 + k, sy + 30 + k,
+                               outline=mix(C['glow'], C['felt_out'], k / 20), width=wdt)
+        cv.create_oval(sx - 30, sy - 30, sx + 30, sy + 30, fill=mix(color, '#000000', 0.55),
+                       outline=color, width=3)
+        cv.create_text(sx, sy, text=p.name[0].upper(), font=self.font(26, True), fill=color)
+        cv.create_text(sx, sy + 44, text=p.name, font=self.font(15, True), fill=C['text'])
+        n = len(p.hand)
+        # бейдж с количеством карт
+        cv.create_oval(sx + 16, sy - 34, sx + 42, sy - 8, fill=C['btn'] if n else C['good'], outline='')
+        cv.create_text(sx + 29, sy - 21, text=str(n) if n else '✓', font=self.font(13, True), fill=C['btn_text'])
+        if n:
+            step = 9 if n > 1 else 0
+            total = BW + step * (n - 1)
+            x0 = sx - total / 2
+            for k in range(n):
+                self.draw_back(x0 + k * step, sy + 58)
+        else:
+            place = self.game.finished.index(i) + 1 if i in self.game.finished else None
+            if place:
+                self.draw_pill(sx, sy + 86, f'{place}-е место', C['good'], '#0b3d2a', 14)
+        # пузырь со статусом
+        bubble = None
+        if self.thinking == i:
+            bubble = ('думает…', C['bubble'], '#5a4300')
+        elif i in self.game.passed and self.game.current is not None:
+            bubble = ('пас', '#2b4a3c', C['muted'])
+        if bubble:
+            side = 1 if i == 1 else -1
+            self.draw_pill(sx + side * 92, sy - 6, bubble[0], bubble[1], bubble[2], 14)
+
+    def render(self):
+        cv = self.cv
+        cv.delete('all')
+        g = self.geo()
+        self.draw_table(g)
+        self.draw_panel(g)
+        if self.game:
+            for i in (1, 2):
+                self.draw_seat(g, i)
+            self.draw_pile(g)
+            self.draw_human(g)
+        if self.overlay:
+            self.draw_overlay(g)
+
+    def draw_panel(self, g):
+        cv, W, H = self.cv, g['W'], g['H']
+        x0 = W - LOG_W
+        cv.create_rectangle(x0, 0, W, H, fill=C['panel'], outline='')
+        cv.create_line(x0, 0, x0, H, fill=C['panel_edge'], width=2)
+        cv.create_text(x0 + 20, 26, text='Ход игры', anchor='w', font=self.font(18, True), fill=C['text'])
+        log_h = H - 232
+        cv.create_window(x0 + 12, 48, window=self.log, anchor='nw', width=LOG_W - 24, height=log_h)
+        y = 48 + log_h + 18
+        cv.create_line(x0 + 16, y, W - 16, y, fill=C['panel_edge'])
+        s = self.stats
+        cv.create_text(x0 + 20, y + 22, anchor='w', text='Счёт', font=self.font(15, True), fill=C['text'])
+        for k, (label, val) in enumerate((('партий', s['games']), ('побед', s['wins']),
+                                          ('поражений', s['losses']))):
+            colx = x0 + 20 + k * 88
+            cv.create_text(colx, y + 52, anchor='w', text=str(val), font=self.font(20, True), fill=C['glow'])
+            cv.create_text(colx, y + 76, anchor='w', text=label, font=self.font(13), fill=C['muted'])
+        self.draw_button(x0 + 82, H - 46, 128, 42, 'Новая игра', self.ask_new_game, 'secondary',
+                         tag='btn_new', small=True)
+        self.draw_button(x0 + 218, H - 46, 112, 42, 'Правила', self.show_rules, 'secondary',
+                         tag='btn_rules', small=True)
+
+    def draw_pile(self, g):
+        cv, game = self.cv, self.game
+        combo, owner, faded = game.current, game.owner, False
+        if self.fading:
+            combo, owner = self.fading
+            faded = True
+        if combo is not None and not self.hide_pile:
+            pos = self.pile_positions(g, len(combo.cards))
+            for (x, y), card in zip(pos, combo.cards):
+                self.draw_card(x, y, card, dim=faded)
+            name = game.players[owner].name
+            label = f'{name}: {combo.describe()}'
+            fg = C['muted'] if faded else C['text']
+            self.draw_pill(g['cx'], g['pile_y'] - 26, label, '#0b3b28' if not faded else '#21463a', fg, 15)
+            if faded:
+                self.draw_pill(g['cx'], g['pile_y'] + CH / 2, 'все спасовали — круг закрыт', '#fff3c4',
+                               '#5a4300', 15)
+        elif combo is None and not game.over and not self.hide_pile:
+            leader = game.players[game.turn].name
+            text = 'Новый круг' if game.players[game.turn].is_bot else 'Твой круг — ходи чем угодно'
+            cv.create_text(g['cx'], g['pile_y'] + CH / 2 - 12, text=text, font=self.font(20, True),
+                           fill=mix(C['felt_in'], '#ffffff', 0.55))
+            if game.players[game.turn].is_bot:
+                cv.create_text(g['cx'], g['pile_y'] + CH / 2 + 18, text=f'начинает {leader}',
+                               font=self.font(15), fill=mix(C['felt_in'], '#ffffff', 0.4))
+
+    def selection_info(self):
+        """(combo или None, можно_ли_сыграть) для текущего выбора."""
+        if not self.selected:
+            return None, False
+        combo = make_combo(self.selected)
+        return combo, bool(combo and can_beat(combo, self.game.current))
+
+    def human_turn(self):
+        g = self.game
+        return bool(g and not g.over and not g.players[g.turn].is_bot and not self.busy
+                    and not self.overlay and self.fading is None)
+
+    def draw_human(self, g):
+        cv, game = self.cv, self.game
+        me = game.players[0]
+        hand = me.hand
+        pos = self.hand_positions(g, len(hand))
+        my_turn = self.human_turn()
+        legal = game.legal(0) if my_turn else []
+        legal_keys = [c.keys() for c in legal]
+        sel_keys = Counter(c.key for c in self.selected)
+        sel_ids = {id(c) for c in self.selected}
+        for (x, y), card in zip(pos, hand):
+            selected = id(card) in sel_ids
+            glow = False
+            if my_turn and not selected:  # подсвечиваем карты, которые подходят к выбору
+                want = sel_keys + Counter([card.key])
+                glow = any(all(lk[k] >= n for k, n in want.items()) for lk in legal_keys)
+            tag = f'card{card.uid}'
+            self.draw_card(x, y - (24 if selected else 0), card, tags=('hand', tag), glow=glow, selected=selected)
+            cv.tag_bind(tag, '<Button-1>', lambda e, c=card: self.toggle(c))
+            cv.tag_bind(tag, '<Button-3>', lambda e: self.on_clear())
+        if not hand:
+            place = game.finished.index(0) + 1 if 0 in game.finished else None
+            if place:
+                cv.create_text(g['cx'], g['hand_y'] + CH / 2, text=f'Ты вышел — {place}-е место!',
+                               font=self.font(24, True), fill=C['good'])
+
+        # строка статуса
+        combo, playable = self.selection_info() if my_turn else (None, False)
+        if self.flash:
+            text, color = self.flash
+        elif game.over:
+            text, color = 'Партия окончена', C['text']
+        elif not hand:
+            text, color = 'Боты доигрывают…', C['muted']
+        elif my_turn:
+            if game.current is None:
+                text = f'Твой ход, {me.name} — начинай круг любой комбинацией'
+            elif not legal:
+                text = f'Нечем побить {game.current.describe()} — жми «Пас»'
+            else:
+                text = f'Твой ход — побей: {game.current.describe()}'
+            color = C['glow']
+            if self.selected:
+                if combo is None:
+                    text, color = f'Выбрано {len(self.selected)} — такой комбинации нет', C['bad']
+                elif playable:
+                    text, color = f'Выбрано: {combo.describe()} — можно ходить', C['good']
+                else:
+                    text, color = f'Выбрано: {combo.describe()} — не бьёт', C['bad']
+        else:
+            who = game.players[game.turn].name
+            text, color = f'Ходит {who}…', C['muted']
+        cv.create_text(g['cx'], g['status_y'], text=text, font=self.font(18, True), fill=color)
+
+        # кнопки
+        cx, by = g['cx'], g['btn_y']
+        on = my_turn and bool(hand)
+        self.draw_button(cx - 200, by, 150, 44, 'Сходить', self.on_play, 'primary', on and playable, tag='b_play')
+        self.draw_button(cx - 52, by, 110, 44, 'Пас', self.on_pass, 'secondary', on and game.can_pass(0),
+                         tag='b_pass')
+        self.draw_button(cx + 78, by, 116, 44, 'Сбросить', self.on_clear, 'secondary',
+                         on and bool(self.selected), tag='b_clear')
+        self.draw_button(cx + 214, by, 124, 44, 'Подсказка', self.on_hint, 'secondary', on and bool(legal),
+                         tag='b_hint')
+
+    def draw_overlay(self, g):
+        cv, W, H, tw = self.cv, g['W'], g['H'], g['tw']
+        cv.create_rectangle(0, 0, W, H, fill='#03140d', stipple='gray50', outline='')  # без stipple (Windows) — просто тёмный фон
+        cx, cy = tw / 2, H / 2
+        if self.overlay in ('start', 'rules'):
+            pw, ph = 640, 560 if self.overlay == 'start' else 500
+            x1, y1 = cx - pw / 2, cy - ph / 2
+            cv.create_polygon(rr_points(x1 + 6, y1 + 8, x1 + pw + 6, y1 + ph + 8, 22), smooth=True,
+                              fill='#03140d', outline='')
+            cv.create_polygon(rr_points(x1, y1, x1 + pw, y1 + ph, 22), smooth=True,
+                              fill='#0d3a28', outline=C['gold'], width=2)
+            cv.create_text(cx, y1 + 52, text='КАТАРИК', font=self.font(46, True), fill=C['gold'])
+            cv.create_text(cx, y1 + 92, text='♠  ♥  ♦  ♣', font=self.font(20, sym=True), fill=C['muted'])
+            rules = [
+                ('Цель', 'избавиться от карт. Кто остался с картами последним — проиграл.'),
+                ('Ходы', 'одиночная, пара, тройка, бомба (4 одинаковые), катарик (4+ карты подряд), '
+                         'цепочка пар (3+ пары подряд).'),
+                ('Бить', 'той же комбинацией, но старше; катарик и цепочку — той же длины. '
+                         'Тройка бьёт одиночную, пару, катарик и цепочку. Бомбу бьёт только старшая бомба.'),
+                ('Порядок', '4 < 5 < … < 10 < J < Q < K < A < 2 < 3, джокер — самая старшая '
+                            'одиночная. Подряд можно и …K-A-2-3.'),
+                ('Важно', 'можешь побить — обязан ходить. Все спасовали — новый круг.'),
+            ]
+            y = y1 + 130
+            for head, body in rules:
+                cv.create_text(x1 + 40, y, text=head, anchor='nw', font=self.font(15, True), fill=C['glow'])
+                t = cv.create_text(x1 + 140, y, text=body, anchor='nw', width=pw - 180,
+                                   font=self.font(15), fill=C['text'])
+                y = cv.bbox(t)[3] + 12
+            if self.overlay == 'start':
+                cv.create_text(cx, y + 16, text='Как тебя зовут?', font=self.font(16, True), fill=C['muted'])
+                cv.create_window(cx, y + 54, window=self.name_entry, width=260, height=40)
+                self.draw_button(cx, y1 + ph - 46, 200, 50, 'Играть', self.start_game, tag='b_start')
+                self.name_entry.focus_set()
+                self.name_entry.select_range(0, 'end')
+            else:
+                self.draw_button(cx, y1 + ph - 46, 200, 50, 'Понятно', self.close_rules, tag='b_close')
+        elif self.overlay == 'end':
+            game = self.game
+            pw, ph = 520, 400
+            x1, y1 = cx - pw / 2, cy - ph / 2
+            order = game.finished
+            me_place = order.index(0) + 1
+            if me_place == 1:
+                title, col = 'Победа!', C['gold']
+            elif me_place == len(order):
+                title, col = 'Ты проиграл', C['bad']
+            else:
+                title, col = f'Ты на {me_place}-м месте', C['bot1']
+            cv.create_polygon(rr_points(x1 + 6, y1 + 8, x1 + pw + 6, y1 + ph + 8, 22), smooth=True,
+                              fill='#03140d', outline='')
+            cv.create_polygon(rr_points(x1, y1, x1 + pw, y1 + ph, 22), smooth=True,
+                              fill='#0d3a28', outline=col, width=3)
+            cv.create_text(cx, y1 + 56, text=title, font=self.font(40, True), fill=col)
+            y = y1 + 120
+            for k, i in enumerate(order):
+                p = game.players[i]
+                last = k == len(order) - 1
+                cv.create_oval(x1 + 70, y - 18, x1 + 106, y + 18,
+                               fill=[C['gold'], '#c0c8cc', '#b0703a'][k], outline='')
+                cv.create_text(x1 + 88, y, text=str(k + 1), font=self.font(17, True), fill='#1c1c1c')
+                name = p.name + (' (ты)' if i == 0 else '')
+                cv.create_text(x1 + 126, y, text=name, anchor='w', font=self.font(20, True),
+                               fill=C['bad'] if last else C['text'])
+                if last:
+                    cv.create_text(x1 + pw - 50, y, anchor='e', font=self.font(15), fill=C['bad'],
+                                   text=f'остался с картами ({len(p.hand)})')
+                y += 56
+            self.draw_button(cx - 110, y1 + ph - 56, 190, 50, 'Ещё партию', self.start_game, tag='b_again')
+            self.draw_button(cx + 110, y1 + ph - 56, 150, 50, 'Выход', self.root.destroy, 'secondary',
+                             tag='b_exit')
+
+    # ------------------------------------------------------------ действия игрока
+    def toggle(self, card):
+        if not self.human_turn():
+            return
+        if any(c is card for c in self.selected):
+            self.selected = [c for c in self.selected if c is not card]
+        else:
+            self.selected.append(card)
+        self.flash = None
+        self.render()
+
+    def on_clear(self):
+        if self.overlay == 'rules':
+            self.close_rules()
+            return
+        if self.human_turn() and self.selected:
+            self.selected = []
+            self.render()
+
+    def on_hint(self):
+        if not self.human_turn() or not self.game.players[0].hand:
+            return
+        move = self.game.bot_move(0)
+        if move is None:
+            self.set_flash('Побить нечем — можно пасовать', C['glow'])
+            return
+        hand = self.game.players[0].hand
+        picked, used = [], set()
+        for c in move.cards:  # подсказка выбирает реальные карты из руки
+            for h in hand:
+                if h.key == c.key and id(h) not in used:
+                    picked.append(h)
+                    used.add(id(h))
+                    break
+        self.selected = picked
+        self.flash = None
+        self.render()
+
+    def on_play(self):
+        if self.overlay == 'start':
+            self.start_game()
+            return
+        if not self.human_turn() or not self.selected:
+            return
+        g = self.geo()
+        hand = self.game.players[0].hand
+        pos = dict(zip((id(c) for c in hand), self.hand_positions(g, len(hand))))
+        cards = list(self.selected)
+        try:
+            events = self.game.play(0, cards)
+        except GameError as e:
+            self.set_flash(str(e))
+            return
+        self.selected = []
+        starts = [(pos[id(c)][0], pos[id(c)][1] - 24) for c in sorted(cards, key=Card.sort_key)]
+        self.after_action(0, events, starts)
+
+    def on_pass(self):
+        if not self.human_turn():
+            return
+        try:
+            events = self.game.pass_turn(0)
+        except GameError as e:
+            self.set_flash(str(e))
+            return
+        self.selected = []
+        self.after_action(0, events, None)
+
+    def ask_new_game(self):
+        if self.overlay == 'start':
+            return
+        self.start_game()
+
+    def show_rules(self):
+        if self.overlay in ('start', 'end'):
+            return
+        self.overlay = 'rules'
+        self.render()
+
+    def close_rules(self):
+        self.overlay = None
+        self.render()
+
+    # ------------------------------------------------------------ ход партии
+    def start_game(self):
+        if self.overlay == 'start':
+            name = self.name_entry.get().strip()[:16]
+            self.player_name = name or 'Игрок'
+        self.cancel_all()
+        self.cv.delete('anim')
+        bots = random.sample([n for n in BOT_NAMES if n.lower() != self.player_name.lower()], 2)
+        self.game = Game([self.player_name] + bots, [False, True, True])
+        self.selected, self.busy, self.thinking = [], False, None
+        self.hide_pile, self.fading, self.flash = False, None, None
+        self.overlay = None
+        self.log.configure(state='normal')
+        self.log.delete('1.0', 'end')
+        self.log.configure(state='disabled')
+        self.write_log([('Новая партия. Раздано по 18 карт.', 'sys')])
+        self.write_log([(f'Начинает {self.player_name}.', 'sys')])
+        self.root.focus_set()
+        self.continue_game()
+
+    def continue_game(self):
+        game = self.game
+        if game.over:
+            self.finish_game()
+            return
+        i = game.turn
+        if game.players[i].is_bot:
+            self.busy, self.thinking = True, i
+            self.render()
+            fast = not game.players[0].hand
+            delay = random.randint(350, 600) if fast else random.randint(700, 1150)
+            self.later(delay, self.bot_act)
+        else:
+            self.busy, self.thinking = False, None
+            self.render()
+
+    def bot_act(self):
+        game = self.game
+        i = game.turn
+        self.thinking = None
+        move = game.bot_move(i)
+        if move is None:
+            events = game.pass_turn(i)
+            self.after_action(i, events, None)
+        else:
+            events = game.play(i, move.cards)
+            g = self.geo()
+            ox, oy = self.seat_card_origin(g, i)
+            starts = [(ox + k * 4, oy) for k in range(len(move.cards))]
+            self.after_action(i, events, starts)
+
+    def after_action(self, i, events, starts):
+        """Записать события в журнал, проиграть анимацию и передать ход."""
+        game = self.game
+        tag = self.tag_for(i)
+        name = game.players[i].name
+        reset = None
+        for ev in events:
+            kind = ev[0]
+            if kind == 'play':
+                combo = ev[2]
+                cards = ' '.join(str(c) for c in combo.cards)
+                self.write_log([(name, tag), (f' — {combo.describe()}  ', None), (cards, 'sys')])
+            elif kind == 'pass':
+                self.write_log([(name, tag), (' — пас', 'sys')])
+            elif kind == 'out':
+                self.write_log([(f'★ {name} выходит — {ev[2]}-е место!', 'good')])
+            elif kind == 'reset':
+                reset = ev
+            elif kind == 'over':
+                loser = game.players[ev[1][-1]].name
+                self.write_log([(f'Партия окончена. Проиграл {loser}.', 'bad')])
+
+        def after_anim():
+            self.hide_pile = False
+            if reset:
+                _, leader, combo, owner = reset
+                self.fading = (combo, owner)
+                self.busy = True
+                self.render()
+                lname = game.players[leader].name
+                self.write_log([(f'— все спасовали, новый круг: {lname} —', 'round')])
+                self.later(1100, self.end_fade)
+            else:
+                self.continue_game()
+
+        if starts is not None:
+            self.busy, self.hide_pile = True, True
+            self.render()
+            g = self.geo()
+            combo = game.current if game.current else (reset[2] if reset else None)
+            cards = combo.cards if combo else []
+            ends = self.pile_positions(g, len(cards))
+            self.animate(cards, starts, ends, after_anim)
+        else:
+            self.render()
+            if reset:
+                self.later(450, after_anim)
+            elif game.over:
+                after_anim()
+            else:
+                self.later(200 if not game.players[i].is_bot else 450, after_anim)
+
+    def end_fade(self):
+        self.fading = None
+        self.continue_game()
+
+    def animate(self, cards, starts, ends, done, frames=16):
+        items = []
+        for k, (card, (sx, sy)) in enumerate(zip(cards, starts)):
+            tag = f'anim{k}'
+            self.draw_card(sx, sy, card, tags=('anim', tag))
+            items.append(tag)
+        moved = [(0.0, 0.0) for _ in items]
+
+        def step(f):
+            if self.game is None:
+                return
+            if f > frames:
+                self.cv.delete('anim')
+                done()
+                return
+            t = f / frames
+            e = 1 - (1 - t) ** 3  # плавное торможение
+            for k, tag in enumerate(items):
+                (sx, sy), (ex, ey) = starts[k], ends[k]
+                tx, ty = (ex - sx) * e, (ey - sy) * e
+                px, py = moved[k]
+                self.cv.move(tag, tx - px, ty - py)
+                moved[k] = (tx, ty)
+            self.later(16, lambda: step(f + 1))
+
+        step(1)
+
+    def finish_game(self):
+        game = self.game
+        self.busy, self.thinking = False, None
+        self.stats['games'] += 1
+        if game.finished[0] == 0:
+            self.stats['wins'] += 1
+        if game.finished[-1] == 0:
+            self.stats['losses'] += 1
+        self.render()
+        self.later(900, self.show_end)
+
+    def show_end(self):
+        self.overlay = 'end'
+        self.render()
+
+
+def enable_hidpi():
+    try:  # чёткие шрифты на Windows с масштабом 125–150%
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+
+def main():
+    import tkinter as tk
+    enable_hidpi()
+    root = tk.Tk()
+    KatariqApp(root)
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()
