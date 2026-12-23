@@ -107,7 +107,7 @@ function onState(st) {
   for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
   if (prev && prev.phase !== 'play' && st.phase === 'play') selected.clear();
   renderGame(st.seq !== lastSeq ? st.event : null);
-  if (st.turn === st.you && lastTurn !== st.you && st.phase === 'play') {
+  if (st.turn === st.you && lastTurn !== st.you && (st.phase === 'play' || st.phase === 'exchange')) {
     if (navigator.vibrate) navigator.vibrate(40);
   }
   lastTurn = st.turn;
@@ -169,7 +169,7 @@ function renderLobby() {
 // --- правила (только чтобы подсказать, сработает ли выбор; решает сервер)
 const typeNames = { single: 'одиночная', pair: 'пара', triple: 'тройка', bomb: 'бомба',
   katarik: 'катарик', pair_sequence: 'цепочка пар' };
-const label = (r) => ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }[r] || String(r));
+const label = (r) => ({ 11: 'J', 12: 'Q', 13: 'K', 14: 'A', 15: '2', 16: '3' }[r] || String(r));
 
 function comboOf(cards) {
   const n = cards.length;
@@ -268,7 +268,8 @@ function renderHand() {
     d.addEventListener('click', () => toggle(c.id));
     box.append(d);
   });
-  box.classList.toggle('dim', !(st.phase === 'play' && st.turn === st.you));
+  const offering = st.phase === 'exchange' && st.exchange.stage === 'offer' && st.turn === st.you;
+  box.classList.toggle('dim', !(st.phase === 'play' && st.turn === st.you) && !offering);
   renderSelection();
 }
 
@@ -287,6 +288,8 @@ function tableCombo() {
 function renderSelection() {
   const st = state;
   const info = $('selInfo');
+  if (st.phase === 'exchange') { renderExchangeButtons(); return; }
+  $('btnPass').textContent = 'Пас';
   const myTurn = st.phase === 'play' && st.turn === st.you;
   const cards = st.hand.filter((c) => selected.has(c.id));
   info.className = 'sel-info';
@@ -304,11 +307,71 @@ function renderSelection() {
   $('btnHint').disabled = !myTurn || st.mustPass;
 }
 
+// ---------- обмен четвёркой пик (первая партия серии)
+
+function renderExchangeButtons() {
+  const st = state;
+  const ex = st.exchange;
+  const info = $('selInfo');
+  const offering = ex.stage === 'offer' && st.turn === st.you;
+  const cards = st.hand.filter((c) => selected.has(c.id));
+  info.className = 'sel-info';
+  if (offering) {
+    if (cards.length === 1) { info.textContent = 'Отдашь ' + cardName(cards[0]) + ' ✓'; info.classList.add('ok'); }
+    else if (cards.length > 1) { info.textContent = 'Выбери одну карту'; info.classList.add('bad'); }
+    else info.textContent = 'Выбери карту для обмена';
+  } else info.textContent = '';
+  $('btnPlay').disabled = !offering || cards.length !== 1;
+  $('btnPlay').textContent = 'Предложить';
+  $('btnPass').disabled = !offering;
+  $('btnPass').textContent = 'Отказаться';
+  $('btnHint').disabled = true;
+}
+
+function cardName(c) {
+  if (c.joker) return 'джокер';
+  return c.rank + c.suit;
+}
+
+function renderExchangeMsg(msg) {
+  const st = state;
+  const ex = st.exchange;
+  const holder = st.players[ex.holder].name;
+  const who = st.players[st.turn].name;
+  msg.append(document.createTextNode('Обмен 4♠'));
+  if (ex.stage === 'offer') {
+    if (st.turn === st.you) {
+      msg.append(el('small', null, `У ${holder} четвёрка пик. Отдай одну карту — получишь 4♠ и будешь ходить первым. Или откажись.`));
+    } else if (ex.holder === st.you) {
+      msg.append(el('small', null, `Ты предлагаешь 4♠ игроку ${who}. Ждём ответ…`));
+    } else {
+      msg.append(el('small', null, `${holder} предлагает 4♠ игроку ${who}`));
+    }
+    if (ex.myOffer != null) msg.append(el('small', null, 'Твоё предложение отправлено'));
+    return;
+  }
+  if (ex.holder !== st.you) {
+    msg.append(el('small', null, `${holder} выбирает лучшее предложение…`));
+    return;
+  }
+  msg.append(el('small', null, 'Кто даст карту получше, тот получит 4♠ и пойдёт первым. Или оставь её себе и ходи сам.'));
+  const box = el('div', 'offers');
+  for (const o of ex.offers) {
+    const b = el('button', 'btn primary', `Взять ${cardName(o.card)} у ${st.players[o.from].name}`);
+    b.addEventListener('click', () => send({ type: 'choose', from: o.from }));
+    box.append(b);
+  }
+  const keep = el('button', 'btn secondary', 'Оставить 4♠ себе');
+  keep.addEventListener('click', () => send({ type: 'choose', from: null }));
+  box.append(keep);
+  msg.append(box);
+}
+
 function renderOpp(box, i) {
   const st = state;
   const p = st.players[i];
   box.innerHTML = '';
-  box.className = 'opp' + (st.phase === 'play' && st.turn === i ? ' turn' : '');
+  box.className = 'opp' + ((st.phase === 'play' || st.phase === 'exchange') && st.turn === i ? ' turn' : '');
   const top = el('div', 'top');
   top.append(avatar(p.name, i));
   const txt = el('div');
@@ -317,6 +380,8 @@ function renderOpp(box, i) {
   const sub = el('div', 'sub');
   if (p.place) sub.append(el('span', 'badge gold', p.place === 1 ? '1 место' : p.place + ' место'));
   else if (st.phase === 'play' && st.turn === i) { const s = el('span', 'dots', 'ходит'); sub.append(s); }
+  else if (st.phase === 'exchange' && st.turn === i) { const s = el('span', 'dots', 'решает'); sub.append(s); }
+  else if (st.phase === 'exchange' && st.exchange.holder === i) sub.append(el('span', 'badge gold', '4♠'));
   else if (p.passed) sub.append(el('span', 'badge pass', 'пас'));
   else sub.append(document.createTextNode(p.bot ? 'бот' : ''));
   if (!p.bot && !p.online) sub.append(el('span', 'badge off', p.left ? 'вышел' : 'не в сети'));
@@ -371,7 +436,8 @@ function renderPile(ev) {
   } else {
     $('pileLabel').textContent = '';
     pile.style.height = '0px';
-    if (st.phase === 'play') {
+    if (st.phase === 'exchange') renderExchangeMsg(msg);
+    else if (st.phase === 'play') {
       if (st.turn === st.you) {
         msg.append(document.createTextNode('Новый круг'));
         msg.append(el('small', null, 'ходи чем хочешь'));
@@ -382,6 +448,47 @@ function renderPile(ev) {
     }
   }
   if (t) pile.style.height = '';
+}
+
+// Бита: мелкие карты по кругу вдоль края стола, по старшинству (4 … 3, джокеры).
+function renderDiscard() {
+  const st = state;
+  const box = $('discard');
+  box.innerHTML = '';
+  const cards = st.discard || [];
+  const felt = box.parentElement;
+  const W = felt.clientWidth, H = felt.clientHeight;
+  if (!cards.length || W < 60 || H < 60) return;
+  const mw = 19, mh = 26, m = 5;
+  const a = W / 2 - mw / 2 - m, b = H / 2 - mh / 2 - m;
+  const n = cards.length;
+  // путь вдоль края стола (суперэллипс), карты на равном расстоянии, начиная слева сверху
+  const pow = 2 / 4, pts = [], len = [0];
+  for (let k = 0; k <= 360; k++) {
+    const t = -Math.PI * 0.8 + (2 * Math.PI * k) / 360;
+    const co = Math.cos(t), si = Math.sin(t);
+    pts.push([W / 2 + a * Math.sign(co) * Math.pow(Math.abs(co), pow),
+              H / 2 + b * Math.sign(si) * Math.pow(Math.abs(si), pow)]);
+    if (k) len.push(len[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+  }
+  const step = len[360] / Math.max(n, 40);
+  let j = 0;
+  cards.forEach((c, k) => {
+    const want = k * step;
+    while (j < 359 && len[j + 1] < want) j++;
+    const seg = len[j + 1] - len[j], f = seg > 0 ? Math.min(1, (want - len[j]) / seg) : 0;
+    const x = pts[j][0] + (pts[j + 1][0] - pts[j][0]) * f - mw / 2;
+    const y = pts[j][1] + (pts[j + 1][1] - pts[j][1]) * f - mh / 2;
+    const d = el('div', 'mini');
+    if (c.joker) { d.classList.add('joker'); d.textContent = '★'; }
+    else {
+      if (c.red) d.classList.add('red');
+      d.append(el('span', null, c.rank), el('span', 's', c.suit));
+    }
+    d.style.left = Math.round(x) + 'px';
+    d.style.top = Math.round(y) + 'px';
+    box.append(d);
+  });
 }
 
 function boom() {
@@ -399,12 +506,20 @@ function renderGame(ev) {
   renderOpp($('oppL'), (st.you + 1) % 3);
   renderOpp($('oppR'), (st.you + 2) % 3);
   renderPile(ev);
+  renderDiscard();
   const me = st.players[st.you];
   const info = $('meInfo');
   info.className = 'me-info';
   if (st.phase === 'over') info.textContent = 'Партия окончена';
   else if (me.place) info.textContent = `Ты вышел — ${me.place} место 🎉`;
-  else if (st.turn === st.you) { info.textContent = st.mustPass ? 'Твой ход — бить нечем' : 'Твой ход'; info.classList.add('turn'); }
+  else if (st.phase === 'exchange') {
+    info.textContent = st.turn === st.you ? 'Твоё решение' : 'Обмен четвёркой пик';
+    if (st.turn === st.you) info.classList.add('turn');
+  }
+  else if (st.turn === st.you) {
+    info.textContent = st.mustPass ? 'Твой ход — бить нечем' : st.canPass ? 'Твой ход — бей или пасуй' : 'Твой ход';
+    info.classList.add('turn');
+  }
   else { info.textContent = `Ходит ${st.players[st.turn].name}`; }
   const lg = st.log;
   const last = lg.length ? lg[lg.length - 1] : null;
@@ -534,6 +649,10 @@ $('btnCreate').addEventListener('click', () => {
   const n = nick(); if (!n) return;
   send({ type: 'create', nick: n });
 });
+$('btnBots').addEventListener('click', () => {
+  const n = nick(); if (!n) return;
+  send({ type: 'create', nick: n, bots: true });
+});
 function join() {
   const n = nick(); if (!n) return;
   const code = $('code').value.trim();
@@ -559,9 +678,13 @@ document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('cli
 $('btnPlay').addEventListener('click', () => {
   const ids = state.hand.filter((c) => selected.has(c.id)).map((c) => c.id);
   if (!ids.length) return;
+  if (state.phase === 'exchange') { if (ids.length === 1) send({ type: 'offer', card: ids[0] }); return; }
   send({ type: 'play', cards: ids });
 });
-$('btnPass').addEventListener('click', () => { selected.clear(); send({ type: 'pass' }); });
+$('btnPass').addEventListener('click', () => {
+  selected.clear();
+  send(state && state.phase === 'exchange' ? { type: 'offer', card: null } : { type: 'pass' });
+});
 $('btnHint').addEventListener('click', () => send({ type: 'hint' }));
 
 let resizeTimer = null;

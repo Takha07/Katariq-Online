@@ -172,6 +172,8 @@ button, input { font: inherit; color: inherit; }
 .table-msg { color: rgba(255,255,255,.7); font-weight: 700; text-align: center; padding: 0 16px; }
 .table-msg small { display: block; font-weight: 400; color: rgba(255,255,255,.55); margin-top: 2px; }
 .table-msg:empty { display: none; }
+.table-msg .offers { display: flex; flex-direction: column; gap: 8px; margin: 12px auto 0; max-width: 300px; }
+.table-msg .offers .btn { width: 100%; padding: 12px 14px; font-size: 16px; }
 .ticker { margin-top: 8px; text-align: center; font-size: 13px; color: var(--muted); min-height: 18px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -300,3 +302,15 @@ button, input { font: inherit; color: inherit; }
 @media (min-width: 700px) {
   .opp { padding: 12px 14px; }
 }
+
+/* бита: все ушедшие карты мелко по краю стола, по старшинству — их можно считать */
+.discard { position: absolute; inset: 0; pointer-events: none; z-index: 0; }
+.discard .mini {
+  position: absolute; width: 19px; height: 26px; border-radius: 3px; background: #f4efe4; color: #1b1b1b;
+  font: 700 10px/1 system-ui, sans-serif; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 1px; box-shadow: 0 1px 2px rgba(0,0,0,.45); opacity: .82;
+}
+.discard .mini.red { color: #c0262d; }
+.discard .mini.joker { background: #ffe7a3; font-size: 11px; }
+.discard .mini .s { font-size: 9px; }
+.felt > .pile-label, .felt > .pile, .felt > .table-msg { position: relative; z-index: 1; }

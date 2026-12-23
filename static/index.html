@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <title>Катарик — карточная игра онлайн</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='10' y='6' width='40' height='54' rx='6' fill='%23fff' stroke='%23e0b84a' stroke-width='3'/%3E%3Ctext x='30' y='44' font-size='30' text-anchor='middle' fill='%23c8323c'%3E%E2%99%A5%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=1">
+<link rel="stylesheet" href="/static/style.css?v=5">
 </head>
 <body>
 <div id="app">
@@ -31,7 +31,8 @@
         <input id="nick" maxlength="16" autocomplete="nickname" placeholder="например, Таир" enterkeyhint="done">
       </label>
 
-      <button id="btnCreate" class="btn primary big">Создать комнату</button>
+      <button id="btnBots" class="btn primary big">Играть с ботами</button>
+      <button id="btnCreate" class="btn secondary big">Создать комнату для друзей</button>
 
       <div class="or"><span>или войди к друзьям</span></div>
 
@@ -79,6 +80,7 @@
 
     <div class="table" id="table">
       <div class="felt">
+        <div id="discard" class="discard" aria-label="Бита"></div>
         <div id="pileLabel" class="pile-label"></div>
         <div id="pile" class="pile"></div>
         <div id="tableMsg" class="table-msg"></div>
@@ -127,25 +129,29 @@
     <div class="rules-text">
       <p><b>Цель</b> — первым избавиться от всех карт. Кто остался с картами последним — проиграл.</p>
       <p><b>Колода</b> — 54 карты: от 2 до туза и 2 джокера. Всем по 18.
-        Старшинство: 2 &lt; 3 &lt; … &lt; 10 &lt; J &lt; Q &lt; K &lt; A, джокер старше всех.</p>
+        Старшинство: 4 &lt; 5 &lt; … &lt; 10 &lt; J &lt; Q &lt; K &lt; A &lt; 2 &lt; 3, джокер старше всех.</p>
       <p><b>Комбинации</b></p>
       <ul>
         <li><b>Одиночная</b> — одна карта.</li>
         <li><b>Пара</b>, <b>тройка</b> — 2 или 3 одинаковые.</li>
         <li><b>Бомба</b> — 4 одинаковые.</li>
-        <li><b>Катарик</b> — 4 и больше карт подряд (5-6-7-8).</li>
+        <li><b>Катарик</b> — 4 и больше карт подряд (5-6-7-8). Подряд идут и K-A-2-3, а 3-4 — уже нет.</li>
         <li><b>Цепочка пар</b> — 3 и больше пар подряд (55-66-77).</li>
         <li>Джокер ходит только одиночной картой.</li>
       </ul>
       <p><b>Как бить</b> — той же комбинацией, но старше. Катарик и цепочку пар — той же длины.
         Тройка бьёт одиночную, пару, катарик и цепочку пар. Бомба бьёт всё, а её — только старшая бомба.</p>
-      <p><b>Можешь побить — обязан ходить.</b> Пас — только когда бить нечем.
+      <p><b>Пас.</b> На чужую комбинацию можно не отвечать, даже если есть чем побить. Начинаешь круг — ходи.
         Все спасовали — круг закрыт, новый начинает тот, кто сыграл последним.</p>
+      <p><b>Обмен 4♠</b> — в первой партии серии (новая комната или сменились игроки). У кого 4♠,
+        тот предлагает её сначала игроку слева, потом второму. Каждый может предложить взамен одну
+        свою карту или отказаться. Хозяин 4♠ берёт лучшее предложение или оставляет её себе.
+        Первым ходит тот, у кого 4♠ после обмена.</p>
       <p class="muted">Нажимай на карты, чтобы выбрать, потом «Сходить». «Подсказка» выберет ход за тебя.</p>
     </div>
     <button class="btn primary" data-close>Понятно</button>
   </div>
 </div>
-<script src="/static/app.js?v=1"></script>
+<script src="/static/app.js?v=5"></script>
 </body>
 </html>

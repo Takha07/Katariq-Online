@@ -84,6 +84,8 @@ class Room:
         self.touched = time.time()
         self.last_event = None     # последнее действие — для анимации на телефоне
         self.seq = 0               # номер последнего действия
+        self.lineup = None         # состав прошлой партии: сменился — начинается новая серия
+        self.played = []           # все сыгранные в партии карты (бита + то, что сейчас на столе)
 
     # ---------- рассылка
 
@@ -100,7 +102,8 @@ class Room:
                 p['place'] = g.finished.index(i) + 1 if i in g.finished else None
             players.append(p)
         st = {'type': 'state', 'code': self.code, 'you': idx, 'players': players,
-              'phase': 'lobby' if g is None else ('over' if g.over else 'play'),
+              'phase': 'lobby' if g is None else ('over' if g.over else
+                                                   'exchange' if g.exchange else 'play'),
               'gamesPlayed': self.games_played, 'log': self.log[-MAX_LOG:],
               'event': self.last_event, 'seq': self.seq}
         if g:
@@ -112,8 +115,24 @@ class Room:
                                'owner': g.owner, 'text': g.current.describe()}
             mine = not g.over and g.turn == idx
             st['canPass'] = mine and g.can_pass(idx)
-            st['mustPass'] = st['canPass']      # побить нечем
+            st['mustPass'] = mine and g.must_pass(idx)      # побить нечем
             st['finished'] = list(g.finished)
+            # бита видна всем: все сыгранные карты, кроме комбинации, что сейчас лежит на столе
+            on_table = {id(c) for c in g.current.cards} if g.current is not None else set()
+            st['discard'] = [card_json(c) for c in sorted(
+                (c for c in self.played if id(c) not in on_table), key=R.Card.sort_key)]
+            ex = g.exchange
+            if ex:
+                choosing = ex['step'] >= len(ex['order'])
+                st['exchange'] = {
+                    'holder': ex['holder'], 'order': ex['order'],
+                    'stage': 'choose' if choosing else 'offer',
+                    'answered': {str(i): i in ex['offers'] for i in ex['order'][:ex['step']]},
+                    # что именно предложили, видит только хозяин 4♠
+                    'offers': [{'from': i, 'card': card_json(c)} for i, c in ex['offers'].items()]
+                    if idx == ex['holder'] else [],
+                    'myOffer': ex['offers'][idx].uid if idx in ex['offers'] else None,
+                }
         return st
 
     async def broadcast(self):
@@ -138,12 +157,23 @@ class Room:
             self.seats.append(Seat(name, True))
         while len(self.losses) < SEATS:
             self.losses.append(0)
+        # Обмен 4♠ — только в первой партии серии: новая комната или сменился состав.
+        lineup = tuple(id(s) for s in self.seats)
+        new_series = lineup != self.lineup
+        self.lineup = lineup
         self.game = R.Game([s.name for s in self.seats], [s.is_bot for s in self.seats],
-                           first=self.first % SEATS)
+                           first=self.first % SEATS, exchange=new_series)
         self.log = []
+        self.played = []
         self.seq += 1
         self.last_event = {'kind': 'deal'}
-        self.add_log(f'Новая партия. Начинает {self.seats[self.game.turn].name}.', 'sys')
+        g = self.game
+        if g.exchange:
+            h = g.exchange['holder']
+            self.add_log(f'Новая серия. У {self.seats[h].name} 4♠ — меняет её на лучшую карту, '
+                         f'первым ходит тот, у кого окажется 4♠.', 'sys')
+        else:
+            self.add_log(f'Новая партия. Начинает {self.seats[g.turn].name}.', 'sys')
 
     def apply_events(self, events):
         g = self.game
@@ -152,6 +182,7 @@ class Room:
             kind = ev[0]
             if kind == 'play':
                 _, i, combo = ev
+                self.played.extend(combo.cards)
                 self.add_log(f'{self.seats[i].name}: {combo.describe()}', 'play')
                 self.last_event = {'kind': 'play', 'who': i, 'type': combo.type}
             elif kind == 'pass':
@@ -164,6 +195,20 @@ class Room:
                 _, leader, combo, owner = ev
                 self.add_log(f'Все спасовали. Новый круг начинает {self.seats[leader].name}.', 'sys')
                 self.last_event = {'kind': 'reset', 'who': leader}
+            elif kind == 'offer':
+                _, i, yes = ev
+                self.add_log(f'{self.seats[i].name}: ' + ('предлагает карту за 4♠' if yes
+                                                         else 'отказался от обмена'), 'sys')
+                self.last_event = {'kind': 'offer', 'who': i, 'yes': yes}
+            elif kind == 'swap':
+                _, h, j, card = ev
+                self.add_log(f'{self.seats[h].name} отдал 4♠ игроку {self.seats[j].name} и взял {card}. '
+                             f'Первым ходит {self.seats[g.turn].name}.', 'sys')
+                self.last_event = {'kind': 'swap', 'who': h, 'to': j}
+            elif kind == 'keep':
+                h = ev[1]
+                self.add_log(f'{self.seats[h].name} оставил 4♠ себе и ходит первым.', 'sys')
+                self.last_event = {'kind': 'keep', 'who': h}
             elif kind == 'over':
                 order = ev[1]
                 loser = order[-1]
@@ -203,8 +248,11 @@ class Room:
         seat = self.seats[idx]
         if not seat.is_bot and seat.ws is not None:
             return  # вернулся — пусть ходит сам
-        move = g.bot_move(idx)
-        events = g.pass_turn(idx) if move is None else g.play(idx, move.cards)
+        if g.exchange is not None:
+            events = g.bot_exchange(idx)
+        else:
+            move = g.bot_move(idx)
+            events = g.pass_turn(idx) if move is None else g.play(idx, move.cards)
         if not seat.is_bot:
             self.add_log(f'{seat.name} не в сети — за него сходил бот.', 'sys')
         self.apply_events(events)
@@ -288,7 +336,12 @@ class Conn:
             rooms[room.code] = room
             room.seats.append(Seat(nick, False, secrets.token_urlsafe(12)))
             room.add_log(f'{nick} создал комнату.', 'sys')
-            return await self.attach(room, 0)
+            await self.attach(room, 0)
+            if msg.get('bots'):  # «Играть с ботами»: сразу партия, пустые места займут боты
+                room.start_game()
+                room.schedule()
+                await room.broadcast()
+            return
 
         if t == 'join':
             nick = clean_nick(msg.get('nick'))
@@ -377,10 +430,29 @@ class Conn:
             room.schedule()
             return await room.broadcast()
 
+        if t in ('offer', 'choose'):
+            try:
+                if t == 'offer':
+                    cid = msg.get('card')
+                    card = None
+                    if cid is not None:
+                        card = next((c for c in g.players[idx].hand if str(c.uid) == str(cid)), None)
+                        if card is None:
+                            return await self.error('Этой карты нет в руке')
+                    events = g.exchange_offer(idx, card)
+                else:
+                    j = msg.get('from')
+                    events = g.exchange_choose(idx, None if j is None else int(j))
+            except (R.GameError, ValueError, TypeError) as e:
+                return await self.error(str(e) if isinstance(e, R.GameError) else 'Не понял ответ')
+            room.apply_events(events)
+            room.schedule()
+            return await room.broadcast()
+
         if t == 'hint':
-            if g.over or g.turn != idx:
+            if g.over or g.turn != idx or g.exchange is not None:
                 return await self.error('Сейчас не твой ход')
-            move = g.bot_move(idx)
+            move = g.hint(idx)
             ids = [] if move is None else [c.uid for c in move.cards]
             return await send(self.ws, {'type': 'hint', 'cards': ids})
 

@@ -37,7 +37,7 @@ class Bug1BombNotPairSequence(unittest.TestCase):
 
     def test_bomb_beats_pair_sequence(self):
         seq = K.make_combo(cards(5, 5, 6, 6, 7, 7))
-        bomb = K.make_combo(cards(3, 3, 3, 3))
+        bomb = K.make_combo(cards(4, 4, 4, 4))
         self.assertTrue(K.can_beat(bomb, seq))
         self.assertFalse(K.can_beat(seq, bomb))
 
@@ -121,8 +121,8 @@ class Bug5EmptyHandsSkipped(unittest.TestCase):
     def test_lead_passes_on_when_owner_went_out(self):
         g = self.make()
         g.players[0].hand = [c(14)]
-        g.players[1].hand = cards(3, 4)
-        g.players[2].hand = cards(5, 6)
+        g.players[1].hand = cards(4, 5)
+        g.players[2].hand = cards(6, 7)
         g.play(0, g.players[0].hand)          # игрок 0 вышел тузом
         self.assertEqual(g.turn, 1)
         g.pass_turn(1)
@@ -142,9 +142,37 @@ class OtherRules(unittest.TestCase):
         g = K.Game(['A', 'B', 'C'], [False, True, True], rng=random.Random(3))
         self.assertEqual([len(p.hand) for p in g.players], [18, 18, 18])
 
-    def test_two_is_lowest(self):
-        self.assertTrue(K.can_beat(K.make_combo([c(3)]), K.make_combo([c(2)])))
-        self.assertFalse(K.can_beat(K.make_combo([c(2)]), K.make_combo([c(3)])))
+    def test_order_four_lowest_then_ace_two_three_joker(self):
+        order = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, K.TWO, K.THREE]
+        for lo, hi in zip(order, order[1:]):
+            self.assertTrue(K.can_beat(K.make_combo([c(hi)]), K.make_combo([c(lo)])), (lo, hi))
+            self.assertFalse(K.can_beat(K.make_combo([c(lo)]), K.make_combo([c(hi)])), (lo, hi))
+        self.assertTrue(K.can_beat(K.make_combo([joker()]), K.make_combo([c(K.THREE)])))
+        self.assertTrue(K.can_beat(K.make_combo(cards(K.TWO, K.TWO)), K.make_combo(cards(14, 14))))
+        self.assertTrue(K.can_beat(K.make_combo(cards(K.THREE, K.THREE, K.THREE)),
+                                   K.make_combo(cards(K.TWO, K.TWO, K.TWO))))
+        self.assertTrue(K.can_beat(K.make_combo(cards(*[K.THREE] * 4)), K.make_combo(cards(*[K.TWO] * 4))))
+
+    def test_deck_ranks_and_labels(self):
+        deck = K.make_deck(random.Random(0))
+        labels = sorted(K.rank_label(x.rank) for x in deck if not x.is_joker)
+        expected = sorted(['2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K', 'A'] * 4)
+        self.assertEqual(labels, expected)
+        hand = sorted(deck, key=K.Card.sort_key)
+        self.assertEqual(K.rank_label(hand[0].rank), '4')
+        self.assertEqual(K.rank_label(hand[-3].rank), '3')
+        self.assertTrue(hand[-1].is_joker and hand[-2].is_joker)
+
+    def test_runs_follow_new_order(self):
+        self.assertEqual(K.determine_type(cards(12, 13, 14, K.TWO)), 'katarik')
+        self.assertEqual(K.determine_type(cards(13, 14, K.TWO, K.THREE)), 'katarik')
+        self.assertEqual(K.determine_type(cards(K.THREE, 4, 5, 6)), 'invalid')
+        self.assertEqual(K.determine_type(cards(K.TWO, K.THREE, 4, 5)), 'invalid')
+        self.assertEqual(K.determine_type(cards(14, 14, K.TWO, K.TWO, K.THREE, K.THREE)), 'pair_sequence')
+        hi = K.make_combo(cards(13, 14, K.TWO, K.THREE))
+        lo = K.make_combo(cards(10, 11, 12, 13))
+        self.assertTrue(K.can_beat(hi, lo))
+        self.assertEqual(K.make_combo(cards(13, 14, K.TWO, K.THREE)).describe(), 'катарик K–3')
 
     def test_triple_beats(self):
         t = K.make_combo(cards(4, 4, 4))
@@ -152,26 +180,122 @@ class OtherRules(unittest.TestCase):
             self.assertTrue(K.can_beat(t, K.make_combo(other)))
         self.assertTrue(K.can_beat(t, K.make_combo([joker()])))
         self.assertFalse(K.can_beat(t, K.make_combo(cards(5, 5, 5))))
-        self.assertFalse(K.can_beat(t, K.make_combo(cards(2, 2, 2, 2))))
+        self.assertFalse(K.can_beat(t, K.make_combo(cards(*[K.TWO] * 4))))
 
     def test_same_length_required(self):
-        a = K.make_combo(cards(3, 4, 5, 6))
+        a = K.make_combo(cards(4, 5, 6, 7))
         b = K.make_combo(cards(7, 8, 9, 10, 11))
         self.assertFalse(K.can_beat(b, a))
 
-    def test_cannot_pass_when_can_beat(self):
+    def test_can_pass_even_when_can_beat(self):
         g = K.Game(['A', 'B', 'C'], [False, True, True], rng=random.Random(4))
         g.players[0].hand = cards(5, 6)
-        g.players[1].hand = cards(9, 2)
-        g.players[2].hand = cards(3, 4)
+        g.players[1].hand = cards(9, K.TWO)
+        g.players[2].hand = cards(K.THREE, 4)
         g.play(0, [g.players[0].hand[0]])
-        with self.assertRaises(K.GameError):
-            g.pass_turn(1)
+        self.assertTrue(g.can_pass(1))
+        self.assertFalse(g.must_pass(1))
+        self.assertEqual(g.pass_turn(1), [('pass', 1)])
+        self.assertEqual(g.turn, 2)
+
+    def test_bot_keeps_strong_cards_early(self):
+        g = K.Game(['A', 'B', 'C'], [False, True, True], rng=random.Random(4))
+        g.players[0].hand = cards(5, 6, 7, 8, 9, 10, 11)
+        g.players[1].hand = cards(K.TWO, 7, 8, 9, 10, 11, 12)
+        g.players[2].hand = cards(K.THREE, 4, 5, 6, 7, 8, 9)
+        g.play(0, [g.players[0].hand[-1]])  # валет
+        # у B старше валета только дама и двойка: дамой бьёт
+        self.assertEqual(g.bot_move(1).low, 12)
+        g.play(1, [x for x in g.players[1].hand if x.rank == 12])
+        # у C старше дамы только тройка — бережёт её и пасует, хотя побить может
+        self.assertIsNotNone(g.hint(2))
+        self.assertIsNone(g.bot_move(2))
 
     def test_cannot_pass_on_own_lead(self):
         g = K.Game(['A', 'B', 'C'], [False, True, True], rng=random.Random(5))
         with self.assertRaises(K.GameError):
             g.pass_turn(0)
+
+
+def find(hand, rank, suit=None):
+    return next(x for x in hand if x.rank == rank and (suit is None or x.suit == suit))
+
+
+class FourSpadesExchange(unittest.TestCase):
+    def make(self, seed=1):
+        g = K.Game(['A', 'B', 'C'], [False, False, False], rng=random.Random(seed), exchange=True)
+        return g, g.exchange['holder']
+
+    def test_no_exchange_by_default(self):
+        g = K.Game(['A', 'B', 'C'], [False, True, True], rng=random.Random(1))
+        self.assertIsNone(g.exchange)
+        self.assertEqual(g.turn, 0)
+
+    def test_order_left_then_second_and_best_offer_moves_first(self):
+        g, h = self.make()
+        left, second = (h + 1) % 3, (h + 2) % 3
+        self.assertEqual(g.turn, left)  # сначала спрашивают игрока слева
+        with self.assertRaises(K.GameError):
+            g.play(left, [g.players[left].hand[0]])
+        with self.assertRaises(K.GameError):
+            g.exchange_offer(second, None)  # не его очередь
+        offer_left = g.players[left].hand[0]
+        offer_second = g.players[second].hand[-1]
+        self.assertEqual(g.exchange_offer(left, offer_left), [('offer', left, True)])
+        self.assertEqual(g.turn, second)
+        g.exchange_offer(second, offer_second)
+        self.assertEqual(g.turn, h)  # хозяин 4♠ выбирает
+        events = g.exchange_choose(h, second)
+        self.assertEqual(events, [('swap', h, second, offer_second)])
+        self.assertIsNone(g.exchange)
+        self.assertIn(offer_second, g.players[h].hand)
+        self.assertTrue(any(K.is_four_spades(x) for x in g.players[second].hand))
+        self.assertFalse(any(K.is_four_spades(x) for x in g.players[h].hand))
+        self.assertIn(offer_left, g.players[left].hand)  # непринятое предложение остаётся у хозяина
+        self.assertEqual(g.turn, second)  # ходит тот, у кого теперь 4♠
+        self.assertEqual(sum(len(p.hand) for p in g.players), 54)
+
+    def test_both_refuse_holder_moves_first(self):
+        g, h = self.make(2)
+        g.exchange_offer(g.turn, None)
+        events = g.exchange_offer(g.turn, None)
+        self.assertEqual(events[-1], ('keep', h))
+        self.assertEqual(g.turn, h)
+        self.assertIsNone(g.exchange)
+
+    def test_holder_may_keep_four(self):
+        g, h = self.make(3)
+        g.exchange_offer(g.turn, g.players[g.turn].hand[0])
+        g.exchange_offer(g.turn, None)
+        with self.assertRaises(K.GameError):
+            g.exchange_choose(h, (h + 2) % 3)  # он ничего не предлагал
+        self.assertEqual(g.exchange_choose(h, None), [('keep', h)])
+        self.assertEqual(g.turn, h)
+
+    def test_bots_exchange_sensibly(self):
+        g = K.Game(['A', 'B', 'C'], [True] * 3, rng=random.Random(5), exchange=True)
+        h = g.exchange['holder']
+        o = (h + 1) % 3
+        g.players[o].hand = cards(K.THREE, K.THREE, K.TWO) + [joker()] + cards(5, 5, 9, 12)
+        self.assertEqual(g.bot_exchange_offer(o).rank, 9)  # крепкая рука — отдаёт девятку
+        g.players[o].hand = cards(5, 6, 7, 9)
+        self.assertIsNone(g.bot_exchange_offer(o))  # слабая рука — не платит
+        g.exchange['offers'] = {o: c(9, '♥'), (h + 2) % 3: c(13, '♥')}
+        self.assertEqual(g.bot_exchange_choose(), (h + 2) % 3)  # король лучше девятки
+        g.exchange['offers'] = {o: c(9, '♥')}
+        self.assertIsNone(g.bot_exchange_choose())  # девятка не стоит первого хода
+
+    def test_simulated_games_with_exchange_finish(self):
+        swaps = 0
+        for seed in range(150):
+            game, log = K.simulate(seed, exchange=True)
+            self.assertTrue(game.over)
+            swaps += any(ev[0] == 'swap' for ev in log)
+            kinds = [ev[0] for ev in log]
+            self.assertIn(kinds[-1], ('over',))
+            first_play = kinds.index('play')
+            self.assertTrue(all(k in ('offer', 'swap', 'keep') for k in kinds[:first_play]))
+        self.assertGreater(swaps, 0)
 
 
 class FullGames(unittest.TestCase):
