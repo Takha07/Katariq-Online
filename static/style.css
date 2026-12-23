@@ -11,6 +11,7 @@
   --title: PressStart, var(--plain);
   --ink: #0a211a;        /* тёмный контур */
   --paper: #f3efe6;
+  --plate: #1b2130;      /* тёмная плашка под номиналом: на ней виден и белый */
   /* ступенчатая рамка: четыре тени без углов */
   --edge: 0 -3px 0 var(--ink), 0 3px 0 var(--ink), -3px 0 0 var(--ink), 3px 0 0 var(--ink);
   --edge-gold: 0 -3px 0 var(--gold), 0 3px 0 var(--gold), -3px 0 0 var(--gold), 3px 0 0 var(--gold);
@@ -195,10 +196,17 @@ button, input { font: inherit; color: inherit; }
 .actions .btn { padding: 14px 2px; font-size: 21px; white-space: nowrap; }
 
 /* ---------- карты */
+/* редкость: цвет номинала и рамки */
+.rar-common { --rar: #ffffff; }
+.rar-uncommon { --rar: #5bdc62; }
+.rar-rare { --rar: #55aaff; }
+.rar-mythic { --rar: #cf8bff; }
+.rar-epic { --rar: #ff9d2e; }
+.rar { display: inline-block; background: var(--plate); color: var(--rar); font: 700 18px/1 var(--pixel); padding: 4px 8px; margin: 3px 2px 0 0; }
 .card {
   --u: calc(var(--cw) / 28);   /* «пиксель» карты */
   position: absolute; width: var(--cw); height: var(--ch); background: var(--paper); color: var(--black);
-  border: 2px solid #fff; border-right-color: #d5cdbd; border-bottom-color: #d5cdbd;
+  border: 2px solid var(--rar);   /* рамка цвета редкости */
   box-shadow: 0 -2px 0 var(--ink), 0 2px 0 var(--ink), -2px 0 0 var(--ink), 2px 0 0 var(--ink);
   transition: transform .16s ease, top .2s ease, left .2s ease; cursor: pointer;
 }
@@ -207,8 +215,8 @@ button, input { font: inherit; color: inherit; }
 .heart { --suit: var(--px-heart); }
 .diamond { --suit: var(--px-diamond); }
 .club { --suit: var(--px-club); }
-.card .corner { position: absolute; left: var(--u); top: var(--u); width: calc(var(--u) * 9); text-align: center; line-height: 1; font-weight: 700; }
-.card .corner .r { font-size: calc(var(--u) * 13); line-height: .8; display: block; }
+.card .corner { position: absolute; left: 0; top: 0; width: calc(var(--u) * 10.5); text-align: center; line-height: 1; font-weight: 700; }
+.card .corner .r { font-size: calc(var(--u) * 13); line-height: calc(var(--u) * 12); height: calc(var(--u) * 12); display: block; background: var(--plate); color: var(--rar); }
 .card .corner .s { display: block; width: calc(var(--u) * 7); height: calc(var(--u) * 7); margin: calc(var(--u) * 1.2) auto 0; background: var(--suit) center / contain no-repeat; }
 .card .pip { position: absolute; right: calc(var(--u) * 2); bottom: calc(var(--u) * 2); width: calc(var(--u) * 15); height: calc(var(--u) * 15); background: var(--suit) center / contain no-repeat; }
 .card .art {
@@ -223,8 +231,8 @@ button, input { font: inherit; color: inherit; }
 .face-Q.red .art { background-image: var(--px-Q-red); }
 .face-K.red .art { background-image: var(--px-K-red); }
 .card.joker { background: #fff3cf; }
-.card.joker .corner { width: calc(var(--u) * 6); }
-.card.joker .corner .r { font-size: calc(var(--u) * 6); line-height: 1; letter-spacing: 0; writing-mode: vertical-rl; text-orientation: upright; }
+.card.joker .corner { width: calc(var(--u) * 7); height: 100%; background: var(--plate); }
+.card.joker .corner .r { font-size: calc(var(--u) * 6.5); height: 100%; line-height: calc(var(--u) * 7); letter-spacing: 0; writing-mode: vertical-rl; text-orientation: upright; }
 .card.joker .art { bottom: calc(var(--u) * 3); width: calc(var(--u) * 19); height: calc(var(--u) * 18); background-image: var(--px-joker-red); }
 .card.joker.black .art { background-image: var(--px-joker-black); }
 .hand .card.sel {
@@ -232,7 +240,8 @@ button, input { font: inherit; color: inherit; }
 }
 .hand .card.sel.low { transform: translateY(calc(var(--ch) * -.14)); }
 .hand .card.sel, .hand .card.sel.low {
-  box-shadow: var(--edge-gold), 0 0 0 5px var(--ink);
+  /* выбранная — белая рамка: золотая сливалась бы с оранжевой редкостью */
+  box-shadow: 0 -4px 0 #fff, 0 4px 0 #fff, -4px 0 0 #fff, 4px 0 0 #fff, 0 0 0 6px var(--ink);
 }
 .hand .card.hint { animation: hintPulse 1s ease-in-out 2; }
 @keyframes hintPulse { 50% { box-shadow: 0 0 0 4px #9df5c4; } }
@@ -327,10 +336,11 @@ button, input { font: inherit; color: inherit; }
 .discard .mini {
   position: absolute; width: 19px; height: 26px; background: #f4efe4; color: #1b1b1b;
   font: 700 15px/.8 var(--pixel); display: flex; flex-direction: column; align-items: center;
-  justify-content: center; gap: 1px; box-shadow: 0 0 0 1px rgba(10,33,26,.6); opacity: .9;
+  justify-content: flex-start; gap: 1px; box-shadow: 0 0 0 1px rgba(10,33,26,.6); opacity: .9;
 }
 .discard .mini.red { color: #c0262d; }
-.discard .mini.joker { background: #ffe7a3; font-size: 11px; }
+.discard .mini.joker { background: var(--plate); justify-content: center; }
+.discard .mini .r { width: 100%; height: 14px; line-height: 14px; text-align: center; background: var(--plate); color: var(--rar); }
 .discard .mini .s { width: 9px; height: 9px; background: var(--suit) center / contain no-repeat; }
 .felt > .pile-label, .felt > .pile, .felt > .table-msg { position: relative; z-index: 1; }
 

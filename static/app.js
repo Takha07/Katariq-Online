@@ -216,8 +216,17 @@ function describe(c) {
 // --- карты (рисунки — в pixel.js, подставляются через CSS)
 const SUIT_CLASS = { '♠': 'spade', '♥': 'heart', '♦': 'diamond', '♣': 'club' };
 
+// Редкость — только оформление: чем старше номинал, тем она выше (15 — двойка, 16 — тройка).
+function rarity(c) {
+  if (c.joker || c.r === 16) return 'epic';       // эпохальный: 3 и джокер
+  if (c.r >= 14) return 'mythic';                 // мифический: A, 2
+  if (c.r >= 11) return 'rare';                   // редкий: J, Q, K
+  if (c.r >= 8) return 'uncommon';                // необычный: 8, 9, 10
+  return 'common';                                // обычный: 4–7
+}
+
 function cardEl(c) {
-  const d = el('div', 'card');
+  const d = el('div', 'card rar-' + rarity(c));
   d.dataset.id = c.id;
   const corner = el('div', 'corner');
   if (c.joker) {
@@ -487,12 +496,12 @@ function renderDiscard() {
     const seg = len[j + 1] - len[j], f = seg > 0 ? Math.min(1, (want - len[j]) / seg) : 0;
     const x = pts[j][0] + (pts[j + 1][0] - pts[j][0]) * f - mw / 2;
     const y = pts[j][1] + (pts[j + 1][1] - pts[j][1]) * f - mh / 2;
-    const d = el('div', 'mini');
-    if (c.joker) { d.classList.add('joker'); d.textContent = '★'; }
+    const d = el('div', 'mini rar-' + rarity(c));
+    if (c.joker) { d.classList.add('joker'); d.append(el('span', 'r', '★')); }
     else {
       if (c.red) d.classList.add('red');
       d.classList.add(SUIT_CLASS[c.suit]);
-      d.append(el('span', null, c.rank), el('span', 's'));
+      d.append(el('span', 'r', c.rank), el('span', 's'));
     }
     d.style.left = Math.round(x) + 'px';
     d.style.top = Math.round(y) + 'px';
