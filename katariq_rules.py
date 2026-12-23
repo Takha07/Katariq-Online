@@ -16,9 +16,12 @@
   можно спасовать, даже если есть чем побить. Все спасовали — новый круг, ходит тот,
   кто сыграл последним (если он уже вышел — следующий за ним).
 * Обмен четвёркой пик (только в первой партии серии, пока состав игроков не менялся):
-  у кого 4♠, тот предлагает её сначала игроку слева (следующему по ходу), потом второму.
-  Каждый может предложить взамен одну свою карту или отказаться. Хозяин 4♠ берёт
-  лучшее предложение или оставляет 4♠ себе. Первым ходит тот, у кого 4♠ после обмена.
+  у кого 4♠, тот сам решает, кому её предложить, или оставляет себе. Выбранный игрок
+  отдаёт за неё одну свою карту или отказывается; после отказа можно предложить второму.
+  Какую карту отдали, хозяин 4♠ узнаёт только после обмена, а третий игрок не узнаёт вовсе.
+  Первым ходит тот, у кого 4♠ после обмена.
+* Турнир — два раунда. Кто остался с картами в первом раунде, выбывает. Во втором колоду
+  снова раздают на три руки, но рука выбывшего закрыта: ею никто не играет.
 """
 
 import random
@@ -294,11 +297,12 @@ class Game:
     """Состояние партии без всякой графики. Каждое действие возвращает список событий:
     ('play', i, combo), ('pass', i), ('out', i, место), ('reset', ведущий, combo, владелец),
     ('over', порядок_выхода).
-    С exchange=True партия начинается с обмена 4♠: ('offer', i, предложил_ли), затем
-    ('swap', хозяин, j, полученная_карта) или ('keep', хозяин). Пока идёт обмен,
-    turn — тот, кто сейчас решает."""
+    С exchange=True партия начинается с обмена 4♠: ('ask', хозяин, j), ('refuse', j), затем
+    ('swap', хозяин, j, карта) или ('keep', хозяин). Пока идёт обмен, turn — тот, кто
+    сейчас решает. Карту из 'swap' можно показывать только этим двоим.
+    out — место выбывшего: рука ему сдаётся, но лежит закрытой в dead, и он не играет."""
 
-    def __init__(self, names, bots, rng=None, first=0, exchange=False):
+    def __init__(self, names, bots, rng=None, first=0, exchange=False, out=None):
         self.rng = rng or random.Random()
         self.players = [Player(n, b) for n, b in zip(names, bots)]
         deck = make_deck(self.rng)
@@ -306,20 +310,22 @@ class Game:
             self.players[i % len(self.players)].hand.append(card)
         for p in self.players:
             p.hand.sort(key=Card.sort_key)
+        self.dead = []            # закрытая рука выбывшего
+        if out is not None:
+            self.dead, self.players[out].hand = self.players[out].hand, []
         self.turn = first
         self.current = None       # комбинация на столе
         self.owner = None         # кто её сыграл
         self.passed = set()       # кто спасовал после последнего хода
         self.finished = []        # порядок выхода (последний — проигравший)
         self.over = False
-        self.exchange = None      # идёт обмен 4♠: {'holder', 'order', 'step', 'offers'}
+        self.exchange = None      # идёт обмен 4♠: {'holder', 'target', 'refused'}
         holder = next((i for i, p in enumerate(self.players)
                        if any(is_four_spades(c) for c in p.hand)), None)
         if exchange and holder is not None:
-            n = len(self.players)
-            self.exchange = {'holder': holder, 'order': [(holder + k) % n for k in range(1, n)],
-                             'step': 0, 'offers': {}}
-            self.turn = self.exchange['order'][0]
+            # target — кому сейчас предложена 4♠ (None — решает хозяин)
+            self.exchange = {'holder': holder, 'target': None, 'refused': []}
+            self.turn = holder
 
     # --- вспомогательное
     def active(self):
@@ -375,9 +381,10 @@ class Game:
         return move.has_joker or bomb_on_small or move.low >= TWO
 
     # --- обмен четвёркой пик (в начале первой партии серии)
-    def exchange_waiting(self):
-        """Кто сейчас решает в обмене (None — обмена нет)."""
-        return None if self.exchange is None else self.turn
+    def exchange_candidates(self):
+        """Кому хозяин 4♠ ещё может её предложить."""
+        ex = self.exchange
+        return [j for j in self.active() if j != ex['holder'] and j not in ex['refused']]
 
     def _exchange_check(self, i, holder):
         if self.exchange is None:
@@ -388,70 +395,69 @@ class Game:
             raise GameError('Сейчас не этот шаг обмена')
         return self.exchange
 
-    def exchange_offer(self, i, card):
-        """Игрок i предлагает карту за 4♠ (card=None — отказ)."""
-        ex = self._exchange_check(i, holder=False)
-        if card is not None:
-            if id(card) not in {id(c) for c in self.players[i].hand}:
-                raise GameError('Этой карты нет в руке')
-            ex['offers'][i] = card
-        events = [('offer', i, card is not None)]
-        ex['step'] += 1
-        if ex['step'] < len(ex['order']):
-            self.turn = ex['order'][ex['step']]
-            return events
-        if not ex['offers']:
-            return events + self._finish_exchange(None)
-        self.turn = ex['holder']
-        return events
-
     def exchange_choose(self, i, j):
-        """Хозяин 4♠ берёт предложение игрока j (None — оставляет 4♠ себе)."""
+        """Хозяин 4♠ предлагает её игроку j (None — оставляет себе)."""
         ex = self._exchange_check(i, holder=True)
-        if j is not None and j not in ex['offers']:
-            raise GameError('Этот игрок ничего не предлагал')
-        return self._finish_exchange(j)
-
-    def _finish_exchange(self, j):
-        ex, self.exchange = self.exchange, None
-        h = ex['holder']
         if j is None:
+            return self._keep_four()
+        if j not in self.exchange_candidates():
+            raise GameError('Этому игроку нельзя предложить обмен')
+        ex['target'] = j
+        self.turn = j
+        return [('ask', i, j)]
+
+    def exchange_answer(self, i, card):
+        """Игрок i отдаёт карту за 4♠ (card=None — отказ). Согласие сразу завершает обмен."""
+        ex = self._exchange_check(i, holder=False)
+        h = ex['holder']
+        if card is None:
+            ex['refused'].append(i)
+            ex['target'] = None
             self.turn = h
-            return [('keep', h)]
-        card = ex['offers'][j]
+            events = [('refuse', i)]
+            return events if self.exchange_candidates() else events + self._keep_four()
+        if id(card) not in {id(c) for c in self.players[i].hand}:
+            raise GameError('Этой карты нет в руке')
         four = next(c for c in self.players[h].hand if is_four_spades(c))
         self.players[h].hand = [c for c in self.players[h].hand if c is not four] + [card]
-        self.players[j].hand = [c for c in self.players[j].hand if c is not card] + [four]
-        for k in (h, j):
+        self.players[i].hand = [c for c in self.players[i].hand if c is not card] + [four]
+        for k in (h, i):
             self.players[k].hand.sort(key=Card.sort_key)
-        self.turn = j if FIRST_MOVE_WITH_FOUR else h
-        return [('swap', h, j, card)]
+        self.exchange = None
+        self.turn = i if FIRST_MOVE_WITH_FOUR else h
+        return [('swap', h, i, card)]
 
-    def bot_exchange_offer(self, i):
-        """Бот платит за право ходить первым, если рука крепкая: отдаёт младшую
-        одиночную карту от 9 до туза."""
+    def _keep_four(self):
+        h = self.exchange['holder']
+        self.exchange = None
+        self.turn = h
+        return [('keep', h)]
+
+    def bot_exchange_choose(self):
+        """Бот-хозяин предлагает 4♠, если она лишняя: не в паре и не в катарике 4-5-6-7."""
+        hand = self.players[self.exchange['holder']].hand
+        ranks = Counter(c.rank for c in hand if not c.is_joker)
+        if ranks[4] > 1 or all(ranks[r] for r in (5, 6, 7)):
+            return None
+        return self.rng.choice(self.exchange_candidates())
+
+    def bot_exchange_answer(self, i):
+        """Бот платит за право ходить первым, если есть хоть пара сильных карт:
+        отдаёт младшую одиночную карту от 9 до туза."""
         hand = self.players[i].hand
         strong = sum(1 for c in hand if c.is_joker or c.rank >= TWO)
         counts = Counter(c.key for c in hand)
         singles = [c for c in hand if not c.is_joker and counts[c.key] == 1 and 9 <= c.rank <= 14]
-        if strong < 4 or not singles:
+        if strong < 2 or not singles:
             return None
         return min(singles, key=Card.sort_key)
-
-    def bot_exchange_choose(self):
-        """Бот-хозяин 4♠ берёт лучшее предложение, если это валет или старше."""
-        offers = self.exchange['offers']
-        if not offers:
-            return None
-        j, card = max(offers.items(), key=lambda kv: kv[1].sort_key())
-        return j if card.is_joker or card.rank >= 11 else None
 
     def bot_exchange(self, i=None):
         """Сделать шаг обмена за бота (или за отключившегося игрока)."""
         i = self.turn if i is None else i
         if i == self.exchange['holder']:
             return self.exchange_choose(i, self.bot_exchange_choose())
-        return self.exchange_offer(i, self.bot_exchange_offer(i))
+        return self.exchange_answer(i, self.bot_exchange_answer(i))
 
     # --- действия
     def play(self, i, cards):
@@ -506,9 +512,11 @@ class Game:
         return []
 
 
-def simulate(seed=None, names=('Игрок', 'Бот 1', 'Бот 2'), max_steps=2000, exchange=False):
+def simulate(seed=None, names=('Игрок', 'Бот 1', 'Бот 2'), max_steps=2000, exchange=False,
+             first=0, out=None):
     """Партия, где за всех ходят боты. Возвращает (игра, список событий). Нужна для проверок."""
-    game = Game(list(names), [True] * len(names), rng=random.Random(seed), exchange=exchange)
+    game = Game(list(names), [True] * len(names), rng=random.Random(seed), exchange=exchange,
+                first=first, out=out)
     log = []
     for _ in range(max_steps):
         if game.over:

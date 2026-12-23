@@ -231,44 +231,44 @@ class FourSpadesExchange(unittest.TestCase):
         self.assertIsNone(g.exchange)
         self.assertEqual(g.turn, 0)
 
-    def test_order_left_then_second_and_best_offer_moves_first(self):
+    def test_holder_picks_partner_and_swap_is_direct(self):
         g, h = self.make()
         left, second = (h + 1) % 3, (h + 2) % 3
-        self.assertEqual(g.turn, left)  # сначала спрашивают игрока слева
+        self.assertEqual(g.turn, h)  # решает хозяин 4♠
         with self.assertRaises(K.GameError):
-            g.play(left, [g.players[left].hand[0]])
+            g.play(h, [g.players[h].hand[0]])
         with self.assertRaises(K.GameError):
-            g.exchange_offer(second, None)  # не его очередь
-        offer_left = g.players[left].hand[0]
-        offer_second = g.players[second].hand[-1]
-        self.assertEqual(g.exchange_offer(left, offer_left), [('offer', left, True)])
+            g.exchange_answer(left, None)  # ему ещё не предлагали
+        with self.assertRaises(K.GameError):
+            g.exchange_choose(h, h)  # себе предложить нельзя
+        self.assertEqual(g.exchange_choose(h, second), [('ask', h, second)])  # можно сразу второму
         self.assertEqual(g.turn, second)
-        g.exchange_offer(second, offer_second)
-        self.assertEqual(g.turn, h)  # хозяин 4♠ выбирает
-        events = g.exchange_choose(h, second)
-        self.assertEqual(events, [('swap', h, second, offer_second)])
+        card = g.players[second].hand[-1]
+        with self.assertRaises(K.GameError):
+            g.exchange_answer(second, g.players[left].hand[0])  # чужая карта
+        self.assertEqual(g.exchange_answer(second, card), [('swap', h, second, card)])
         self.assertIsNone(g.exchange)
-        self.assertIn(offer_second, g.players[h].hand)
+        self.assertIn(card, g.players[h].hand)
         self.assertTrue(any(K.is_four_spades(x) for x in g.players[second].hand))
         self.assertFalse(any(K.is_four_spades(x) for x in g.players[h].hand))
-        self.assertIn(offer_left, g.players[left].hand)  # непринятое предложение остаётся у хозяина
         self.assertEqual(g.turn, second)  # ходит тот, у кого теперь 4♠
-        self.assertEqual(sum(len(p.hand) for p in g.players), 54)
+        self.assertEqual([len(p.hand) for p in g.players], [18] * 3)
 
-    def test_both_refuse_holder_moves_first(self):
+    def test_refusal_then_second_then_keep(self):
         g, h = self.make(2)
-        g.exchange_offer(g.turn, None)
-        events = g.exchange_offer(g.turn, None)
-        self.assertEqual(events[-1], ('keep', h))
+        left, second = (h + 1) % 3, (h + 2) % 3
+        g.exchange_choose(h, left)
+        self.assertEqual(g.exchange_answer(left, None), [('refuse', left)])
+        self.assertEqual(g.turn, h)
+        with self.assertRaises(K.GameError):
+            g.exchange_choose(h, left)  # уже отказался
+        g.exchange_choose(h, second)
+        self.assertEqual(g.exchange_answer(second, None), [('refuse', second), ('keep', h)])
         self.assertEqual(g.turn, h)
         self.assertIsNone(g.exchange)
 
     def test_holder_may_keep_four(self):
         g, h = self.make(3)
-        g.exchange_offer(g.turn, g.players[g.turn].hand[0])
-        g.exchange_offer(g.turn, None)
-        with self.assertRaises(K.GameError):
-            g.exchange_choose(h, (h + 2) % 3)  # он ничего не предлагал
         self.assertEqual(g.exchange_choose(h, None), [('keep', h)])
         self.assertEqual(g.turn, h)
 
@@ -277,13 +277,15 @@ class FourSpadesExchange(unittest.TestCase):
         h = g.exchange['holder']
         o = (h + 1) % 3
         g.players[o].hand = cards(K.THREE, K.THREE, K.TWO) + [joker()] + cards(5, 5, 9, 12)
-        self.assertEqual(g.bot_exchange_offer(o).rank, 9)  # крепкая рука — отдаёт девятку
+        self.assertEqual(g.bot_exchange_answer(o).rank, 9)  # есть сильные карты — отдаёт девятку
         g.players[o].hand = cards(5, 6, 7, 9)
-        self.assertIsNone(g.bot_exchange_offer(o))  # слабая рука — не платит
-        g.exchange['offers'] = {o: c(9, '♥'), (h + 2) % 3: c(13, '♥')}
-        self.assertEqual(g.bot_exchange_choose(), (h + 2) % 3)  # король лучше девятки
-        g.exchange['offers'] = {o: c(9, '♥')}
-        self.assertIsNone(g.bot_exchange_choose())  # девятка не стоит первого хода
+        self.assertIsNone(g.bot_exchange_answer(o))  # слабая рука — не платит
+        g.players[h].hand = cards(4, 6, 9)
+        self.assertIn(g.bot_exchange_choose(), (o, (h + 2) % 3))  # одинокая 4♠ не нужна
+        g.players[h].hand = cards(4, 4, 9)
+        self.assertIsNone(g.bot_exchange_choose())  # пару четвёрок не ломает
+        g.players[h].hand = cards(4, 5, 6, 7)
+        self.assertIsNone(g.bot_exchange_choose())  # и катарик тоже
 
     def test_simulated_games_with_exchange_finish(self):
         swaps = 0
@@ -294,8 +296,26 @@ class FourSpadesExchange(unittest.TestCase):
             kinds = [ev[0] for ev in log]
             self.assertIn(kinds[-1], ('over',))
             first_play = kinds.index('play')
-            self.assertTrue(all(k in ('offer', 'swap', 'keep') for k in kinds[:first_play]))
+            self.assertTrue(all(k in ('ask', 'refuse', 'swap', 'keep') for k in kinds[:first_play]))
         self.assertGreater(swaps, 0)
+
+
+class FinalWithDeadHand(unittest.TestCase):
+    def test_two_play_three_hands_dealt(self):
+        for seed in range(150):
+            out = seed % 3
+            first = (out + 1) % 3
+            start = K.Game(['A', 'B', 'C'], [True] * 3, rng=random.Random(seed), first=first, out=out)
+            self.assertEqual(len(start.dead), 18)
+            self.assertEqual([len(p.hand) for p in start.players], [0 if i == out else 18 for i in range(3)])
+            self.assertEqual(start.turn, first)
+            game, log = K.simulate(seed, first=first, out=out)
+            self.assertEqual(sorted(game.finished), sorted({0, 1, 2} - {out}))
+            self.assertNotIn(out, [ev[1] for ev in log if ev[0] in ('play', 'pass', 'reset')])
+            seen = [x for ev in log if ev[0] == 'play' for x in ev[2].cards]
+            seen += [x for p in game.players for x in p.hand]
+            self.assertEqual(len(seen), 36)  # закрытая рука в игру не попала
+            self.assertFalse({id(x) for x in seen} & {id(x) for x in game.dead})
 
 
 class FullGames(unittest.TestCase):

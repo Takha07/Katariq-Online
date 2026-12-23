@@ -77,9 +77,12 @@ class Room:
         self.host = 0
         self.game = None
         self.log = []
-        self.losses = []           # сколько раз каждый место остался последним
-        self.games_played = 0
-        self.first = 0             # кто начинает следующую партию
+        self.wins = []             # сколько турниров выиграло каждое место
+        self.games_played = 0      # сколько турниров сыграно
+        self.round = 0             # раунд турнира: 1 — втроём, 2 — финал вдвоём
+        self.eliminated = None     # место выбывшего в первом раунде
+        self.standings = None      # итог турнира: [победитель, второй, выбывший]
+        self.first = 0             # кто начинает следующий турнир
         self.task = None           # отложенный ход бота / за отключившегося
         self.touched = time.time()
         self.last_event = None     # последнее действие — для анимации на телефоне
@@ -94,7 +97,8 @@ class Room:
         players = []
         for i, s in enumerate(self.seats):
             p = {'name': s.name, 'bot': s.is_bot, 'online': s.online, 'left': s.left,
-                 'host': i == self.host, 'losses': self.losses[i] if i < len(self.losses) else 0}
+                 'host': i == self.host, 'wins': self.wins[i] if i < len(self.wins) else 0,
+                 'out': i == self.eliminated}
             if g:
                 gp = g.players[i]
                 p['cards'] = len(gp.hand)
@@ -104,7 +108,9 @@ class Room:
         st = {'type': 'state', 'code': self.code, 'you': idx, 'players': players,
               'phase': 'lobby' if g is None else ('over' if g.over else
                                                    'exchange' if g.exchange else 'play'),
-              'gamesPlayed': self.games_played, 'log': self.log[-MAX_LOG:],
+              'gamesPlayed': self.games_played, 'round': self.round, 'standings': self.standings,
+              'log': [{'t': e['t'], 'k': e['k']} for e in self.log
+                      if e['only'] is None or idx in e['only']],
               'event': self.last_event, 'seq': self.seq}
         if g:
             st['hand'] = [card_json(c) for c in g.players[idx].hand]
@@ -123,15 +129,10 @@ class Room:
                 (c for c in self.played if id(c) not in on_table), key=R.Card.sort_key)]
             ex = g.exchange
             if ex:
-                choosing = ex['step'] >= len(ex['order'])
                 st['exchange'] = {
-                    'holder': ex['holder'], 'order': ex['order'],
-                    'stage': 'choose' if choosing else 'offer',
-                    'answered': {str(i): i in ex['offers'] for i in ex['order'][:ex['step']]},
-                    # что именно предложили, видит только хозяин 4♠
-                    'offers': [{'from': i, 'card': card_json(c)} for i, c in ex['offers'].items()]
-                    if idx == ex['holder'] else [],
-                    'myOffer': ex['offers'][idx].uid if idx in ex['offers'] else None,
+                    'holder': ex['holder'], 'target': ex['target'],
+                    'stage': 'choose' if ex['target'] is None else 'answer',
+                    'candidates': g.exchange_candidates(),
                 }
         return st
 
@@ -141,13 +142,20 @@ class Room:
             if s.ws is not None:
                 await send(s.ws, self.state_for(i))
 
-    def add_log(self, text, kind='info'):
-        self.log.append({'t': text, 'k': kind})
+    def add_log(self, text, kind='info', only=None):
+        """only — места, которым видна запись (None — всем)."""
+        self.log.append({'t': text, 'k': kind, 'only': only})
         del self.log[:-MAX_LOG]
 
     # ---------- партия
 
-    def start_game(self):
+    def finalists_are_bots(self):
+        """После первого раунда людей не осталось — финал можно не смотреть."""
+        return (self.round == 1 and self.eliminated is not None
+                and all(s.is_bot or s.left for i, s in enumerate(self.seats) if i != self.eliminated))
+
+    def start_game(self, new_tournament=False):
+        """Следующий раунд турнира, а если турнир окончен (или new_tournament) — новый турнир."""
         for i, s in enumerate(self.seats):
             if s.left:  # ушедших заменяем ботами
                 self.seats[i] = Seat(s.name + ' (бот)', True)
@@ -155,25 +163,37 @@ class Room:
             used = {s.name for s in self.seats}
             name = next((n for n in random.sample(BOT_NAMES, len(BOT_NAMES)) if n not in used), 'Бот')
             self.seats.append(Seat(name, True))
-        while len(self.losses) < SEATS:
-            self.losses.append(0)
-        # Обмен 4♠ — только в первой партии серии: новая комната или сменился состав.
-        lineup = tuple(id(s) for s in self.seats)
-        new_series = lineup != self.lineup
-        self.lineup = lineup
-        self.game = R.Game([s.name for s in self.seats], [s.is_bot for s in self.seats],
-                           first=self.first % SEATS, exchange=new_series)
+        while len(self.wins) < SEATS:
+            self.wins.append(0)
+        if self.seats[self.host].is_bot:  # хозяин ушёл — начинать игру должен кто-то из людей
+            self.host = next((i for i, s in enumerate(self.seats) if not s.is_bot), self.host)
+        names, bots = [s.name for s in self.seats], [s.is_bot for s in self.seats]
         self.log = []
         self.played = []
         self.seq += 1
         self.last_event = {'kind': 'deal'}
+        if self.round == 1 and not new_tournament:
+            # Финал: колода снова на три руки, рука выбывшего закрыта. Обмена 4♠ нет,
+            # начинает тот, кто первым вышел в прошлом раунде.
+            self.round = 2
+            self.game = R.Game(names, bots, first=self.game.finished[0], out=self.eliminated)
+            self.add_log(f'Раунд 2, финал. {self.seats[self.eliminated].name} не играет, третья рука закрыта. '
+                         f'Начинает {self.seats[self.game.turn].name}.', 'sys')
+            return
+        self.round, self.eliminated, self.standings = 1, None, None
+        # Обмен 4♠ — только в первой партии серии: новая комната или сменился состав.
+        lineup = tuple(id(s) for s in self.seats)
+        new_series = lineup != self.lineup
+        self.lineup = lineup
+        self.game = R.Game(names, bots, first=self.first % SEATS, exchange=new_series)
+        self.first += 1
         g = self.game
         if g.exchange:
             h = g.exchange['holder']
-            self.add_log(f'Новая серия. У {self.seats[h].name} 4♠ — меняет её на лучшую карту, '
-                         f'первым ходит тот, у кого окажется 4♠.', 'sys')
+            self.add_log(f'Новая серия. У {self.seats[h].name} 4♠ — может предложить её на обмен. '
+                         f'Первым ходит тот, у кого окажется 4♠.', 'sys')
         else:
-            self.add_log(f'Новая партия. Начинает {self.seats[g.turn].name}.', 'sys')
+            self.add_log(f'Новый турнир, раунд 1. Начинает {self.seats[g.turn].name}.', 'sys')
 
     def apply_events(self, events):
         g = self.game
@@ -189,21 +209,27 @@ class Room:
                 self.add_log(f'{self.seats[ev[1]].name}: пас', 'pass')
                 self.last_event = {'kind': 'pass', 'who': ev[1]}
             elif kind == 'out':
-                _, i, place = ev
-                self.add_log(f'{self.seats[i].name} вышел — {place} место!', 'out')
+                i = ev[1]
+                self.add_log(f'{self.seats[i].name} без карт — ' + ('проходит в финал!' if self.round == 1
+                                                                   else 'победа!'), 'out')
             elif kind == 'reset':
                 _, leader, combo, owner = ev
                 self.add_log(f'Все спасовали. Новый круг начинает {self.seats[leader].name}.', 'sys')
                 self.last_event = {'kind': 'reset', 'who': leader}
-            elif kind == 'offer':
-                _, i, yes = ev
-                self.add_log(f'{self.seats[i].name}: ' + ('предлагает карту за 4♠' if yes
-                                                         else 'отказался от обмена'), 'sys')
-                self.last_event = {'kind': 'offer', 'who': i, 'yes': yes}
+            elif kind == 'ask':
+                _, h, j = ev
+                self.add_log(f'{self.seats[h].name} предлагает 4♠ игроку {self.seats[j].name}.', 'sys')
+                self.last_event = {'kind': 'ask', 'who': h, 'to': j}
+            elif kind == 'refuse':
+                self.add_log(f'{self.seats[ev[1]].name}: отказ от обмена', 'sys')
+                self.last_event = {'kind': 'refuse', 'who': ev[1]}
             elif kind == 'swap':
+                # какая карта ушла за 4♠, знают только эти двое
                 _, h, j, card = ev
-                self.add_log(f'{self.seats[h].name} отдал 4♠ игроку {self.seats[j].name} и взял {card}. '
-                             f'Первым ходит {self.seats[g.turn].name}.', 'sys')
+                a, b = self.seats[h].name, self.seats[j].name
+                self.add_log(f'{a} и {b} обменялись. Первым ходит {self.seats[g.turn].name}.', 'sys')
+                self.add_log(f'Обмен: {b} отдаёт тебе {card} за 4♠.', 'sys', only=(h,))
+                self.add_log(f'Обмен: ты отдаёшь {card} и получаешь 4♠ от {a}.', 'sys', only=(j,))
                 self.last_event = {'kind': 'swap', 'who': h, 'to': j}
             elif kind == 'keep':
                 h = ev[1]
@@ -212,10 +238,14 @@ class Room:
             elif kind == 'over':
                 order = ev[1]
                 loser = order[-1]
-                self.losses[loser] += 1
-                self.games_played += 1
-                self.first = self.first + 1
-                self.add_log(f'Партия окончена. Остался с картами: {self.seats[loser].name}.', 'over')
+                if self.round == 1:
+                    self.eliminated = loser
+                    self.add_log(f'Раунд 1 окончен. Выбывает {self.seats[loser].name}.', 'over')
+                else:
+                    self.standings = [order[0], loser, self.eliminated]
+                    self.wins[order[0]] += 1
+                    self.games_played += 1
+                    self.add_log(f'Турнир окончен. Победитель — {self.seats[order[0]].name}!', 'over')
                 self.last_event = {'kind': 'over', 'loser': loser}
         return g
 
@@ -363,8 +393,9 @@ class Conn:
                 room.seats.append(seat)
                 where = len(room.seats) - 1
             else:
-                # между партиями можно сесть на место бота
+                # между партиями можно сесть на место бота (лучше того, кто ещё не выбыл)
                 bots = [i for i, s in enumerate(room.seats) if s.is_bot]
+                bots.sort(key=lambda i: i == room.eliminated and room.round == 1)
                 if not room.game.over:
                     return await self.error('Партия уже идёт — зайди, когда она закончится')
                 if not bots:
@@ -396,7 +427,7 @@ class Conn:
                 return await self.error('Начать может только тот, кто создал комнату')
             if room.game is not None and not room.game.over:
                 return await self.error('Партия уже идёт')
-            room.start_game()
+            room.start_game(new_tournament=bool(msg.get('new')) and room.finalists_are_bots())
             room.schedule()
             return await room.broadcast()
 
@@ -439,9 +470,9 @@ class Conn:
                         card = next((c for c in g.players[idx].hand if str(c.uid) == str(cid)), None)
                         if card is None:
                             return await self.error('Этой карты нет в руке')
-                    events = g.exchange_offer(idx, card)
+                    events = g.exchange_answer(idx, card)
                 else:
-                    j = msg.get('from')
+                    j = msg.get('to')
                     events = g.exchange_choose(idx, None if j is None else int(j))
             except (R.GameError, ValueError, TypeError) as e:
                 return await self.error(str(e) if isinstance(e, R.GameError) else 'Не понял ответ')
@@ -485,7 +516,8 @@ class Conn:
                     await send(s.ws, {'type': 'joined', 'code': room.code, 'token': s.token, 'you': i})
         elif leaving:
             seat.left, seat.token = True, None
-            room.add_log(f'{seat.name} вышел. Дальше за него играет бот.', 'sys')
+            room.add_log(f'{seat.name} вышел.' + ('' if idx == room.eliminated
+                                                  else ' Дальше за него играет бот.'), 'sys')
         room.schedule()
         await room.broadcast()
 

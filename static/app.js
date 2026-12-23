@@ -110,6 +110,10 @@ function onState(st) {
   if (st.turn === st.you && lastTurn !== st.you && (st.phase === 'play' || st.phase === 'exchange')) {
     if (navigator.vibrate) navigator.vibrate(40);
   }
+  const e = st.event;
+  if (prev && st.seq !== lastSeq && e && e.kind === 'swap' && [e.who, e.to].includes(st.you)) {
+    toast(st.log[st.log.length - 1].t, true);   // личная запись: какую карту отдали за 4♠
+  }
   lastTurn = st.turn;
   lastSeq = st.seq;
 }
@@ -268,7 +272,7 @@ function renderHand() {
     d.addEventListener('click', () => toggle(c.id));
     box.append(d);
   });
-  const offering = st.phase === 'exchange' && st.exchange.stage === 'offer' && st.turn === st.you;
+  const offering = st.phase === 'exchange' && st.exchange.stage === 'answer' && st.turn === st.you;
   box.classList.toggle('dim', !(st.phase === 'play' && st.turn === st.you) && !offering);
   renderSelection();
 }
@@ -313,7 +317,7 @@ function renderExchangeButtons() {
   const st = state;
   const ex = st.exchange;
   const info = $('selInfo');
-  const offering = ex.stage === 'offer' && st.turn === st.you;
+  const offering = ex.stage === 'answer' && st.turn === st.you;
   const cards = st.hand.filter((c) => selected.has(c.id));
   info.className = 'sel-info';
   if (offering) {
@@ -322,7 +326,7 @@ function renderExchangeButtons() {
     else info.textContent = 'Выбери карту для обмена';
   } else info.textContent = '';
   $('btnPlay').disabled = !offering || cards.length !== 1;
-  $('btnPlay').textContent = 'Предложить';
+  $('btnPlay').textContent = 'Обменять';
   $('btnPass').disabled = !offering;
   $('btnPass').textContent = 'Отказаться';
   $('btnHint').disabled = true;
@@ -339,30 +343,29 @@ function renderExchangeMsg(msg) {
   const holder = st.players[ex.holder].name;
   const who = st.players[st.turn].name;
   msg.append(document.createTextNode('Обмен 4♠'));
-  if (ex.stage === 'offer') {
+  if (ex.stage === 'answer') {
     if (st.turn === st.you) {
-      msg.append(el('small', null, `У ${holder} четвёрка пик. Отдай одну карту — получишь 4♠ и будешь ходить первым. Или откажись.`));
+      msg.append(el('small', null, `${holder} предлагает тебе 4♠. Выбери одну карту взамен — получишь 4♠ и пойдёшь первым. Или откажись. Карту увидит только ${holder}, и только после обмена.`));
     } else if (ex.holder === st.you) {
       msg.append(el('small', null, `Ты предлагаешь 4♠ игроку ${who}. Ждём ответ…`));
     } else {
       msg.append(el('small', null, `${holder} предлагает 4♠ игроку ${who}`));
     }
-    if (ex.myOffer != null) msg.append(el('small', null, 'Твоё предложение отправлено'));
     return;
   }
   if (ex.holder !== st.you) {
-    msg.append(el('small', null, `${holder} выбирает лучшее предложение…`));
+    msg.append(el('small', null, `${holder} решает, предложить ли 4♠ на обмен…`));
     return;
   }
-  msg.append(el('small', null, 'Кто даст карту получше, тот получит 4♠ и пойдёт первым. Или оставь её себе и ходи сам.'));
+  msg.append(el('small', null, 'У тебя 4♠. Кому предложишь? Взамен дадут одну карту — какую, узнаешь после обмена. У кого 4♠, тот ходит первым.'));
   const box = el('div', 'offers');
-  for (const o of ex.offers) {
-    const b = el('button', 'btn primary', `Взять ${cardName(o.card)} у ${st.players[o.from].name}`);
-    b.addEventListener('click', () => send({ type: 'choose', from: o.from }));
+  for (const i of ex.candidates) {
+    const b = el('button', 'btn primary', `Предложить: ${st.players[i].name}`);
+    b.addEventListener('click', () => send({ type: 'choose', to: i }));
     box.append(b);
   }
   const keep = el('button', 'btn secondary', 'Оставить 4♠ себе');
-  keep.addEventListener('click', () => send({ type: 'choose', from: null }));
+  keep.addEventListener('click', () => send({ type: 'choose', to: null }));
   box.append(keep);
   msg.append(box);
 }
@@ -378,7 +381,8 @@ function renderOpp(box, i) {
   txt.style.minWidth = '0';
   const nm = el('div', 'name', p.name);
   const sub = el('div', 'sub');
-  if (p.place) sub.append(el('span', 'badge gold', p.place === 1 ? '1 место' : p.place + ' место'));
+  if (p.out) sub.append(el('span', 'badge off', 'выбыл'));
+  else if (p.place) sub.append(el('span', 'badge gold', st.round === 1 ? 'в финале' : p.place === 1 ? 'победа' : '2 место'));
   else if (st.phase === 'play' && st.turn === i) { const s = el('span', 'dots', 'ходит'); sub.append(s); }
   else if (st.phase === 'exchange' && st.turn === i) { const s = el('span', 'dots', 'решает'); sub.append(s); }
   else if (st.phase === 'exchange' && st.exchange.holder === i) sub.append(el('span', 'badge gold', '4♠'));
@@ -399,7 +403,7 @@ function renderOpp(box, i) {
     backs.append(b);
   }
   box.append(backs);
-  box.append(el('div', 'count', String(n)));
+  if (!p.out) box.append(el('div', 'count', String(n)));
 }
 
 function renderPile(ev) {
@@ -503,6 +507,7 @@ function boom() {
 function renderGame(ev) {
   const st = state;
   $('gameCode').textContent = st.code;
+  $('gameRound').textContent = st.round === 2 ? ' · финал' : ' · раунд 1';
   renderOpp($('oppL'), (st.you + 1) % 3);
   renderOpp($('oppR'), (st.you + 2) % 3);
   renderPile(ev);
@@ -510,8 +515,9 @@ function renderGame(ev) {
   const me = st.players[st.you];
   const info = $('meInfo');
   info.className = 'me-info';
-  if (st.phase === 'over') info.textContent = 'Партия окончена';
-  else if (me.place) info.textContent = `Ты вышел — ${me.place} место 🎉`;
+  if (st.phase === 'over') info.textContent = 'Раунд окончен';
+  else if (me.out) info.textContent = `Ты выбыл — смотришь финал. Ходит ${st.players[st.turn].name}`;
+  else if (me.place) info.textContent = 'Ты в финале 🎉';
   else if (st.phase === 'exchange') {
     info.textContent = st.turn === st.you ? 'Твоё решение' : 'Обмен четвёркой пик';
     if (st.turn === st.you) info.classList.add('turn');
@@ -539,25 +545,29 @@ function renderOverlay() {
   const st = state;
   const ov = $('overlay');
   if (st.phase !== 'over') { ov.classList.add('hidden'); ov.innerHTML = ''; ov.dataset.key = ''; return; }
-  const key = JSON.stringify([st.gamesPlayed, st.players.map((p) => [p.name, p.host, p.online, p.losses])]);
+  const key = JSON.stringify([st.gamesPlayed, st.round, st.players.map((p) => [p.name, p.bot, p.host, p.online, p.wins])]);
   if (!ov.classList.contains('hidden') && ov.dataset.key === key) return;
   ov.dataset.key = key;
   ov.classList.remove('hidden');
   ov.innerHTML = '';
   const box = el('div', 'result');
-  const loser = st.finished[st.finished.length - 1];
-  const myPlace = st.finished.indexOf(st.you) + 1;
-  const title = loser === st.you ? 'Ты остался с картами 😅' : myPlace === 1 ? 'Победа! 🏆' : 'Ты не последний! 👍';
+  const final = st.round === 2;
+  const order = final ? st.standings : st.finished;
+  const myPlace = order.indexOf(st.you) + 1;
+  const title = final
+    ? (myPlace === 1 ? 'Победа! 🏆' : `Победитель — ${st.players[order[0]].name}`)
+    : (myPlace === 3 ? 'Ты выбываешь 😅' : 'Ты в финале! 👍');
   box.append(el('h2', null, title));
-  box.append(el('div', 'muted', `Партий сыграно: ${st.gamesPlayed}`));
+  box.append(el('div', 'muted', final ? `Турниров сыграно: ${st.gamesPlayed}`
+    : `Раунд 1 окончен. Финал начнёт ${st.players[order[0]].name}`));
   const ul = el('ul', 'places');
-  const medals = ['🥇', '🥈', '🃏'];
-  st.finished.forEach((idx, k) => {
+  const medals = final ? ['🥇', '🥈', '🥉'] : ['✅', '✅', '🃏'];
+  order.forEach((idx, k) => {
     const p = st.players[idx];
     const li = el('li', k === 2 ? 'loser' : '');
     li.append(el('span', 'medal', medals[k]));
     li.append(el('span', 'nm', p.name + (idx === st.you ? ' (ты)' : '')));
-    li.append(el('span', 'ls', `проигрышей: ${p.losses}`));
+    li.append(el('span', 'ls', final ? `побед: ${p.wins}` : k === 2 ? 'выбывает' : 'в финале'));
     ul.append(li);
   });
   box.append(ul);
@@ -565,11 +575,18 @@ function renderOverlay() {
   const host = st.players.find((p) => p.host);
   const canStart = me.host || (host && !host.online);
   if (canStart) {
-    const b = el('button', 'btn primary big', 'Ещё партия');
+    // в финале остались одни боты — его можно пропустить
+    const onlyBots = !final && order.slice(0, 2).every((i) => st.players[i].bot || st.players[i].left);
+    const b = el('button', 'btn primary big', final ? 'Новый турнир' : onlyBots ? 'Смотреть финал' : 'Начать финал');
     b.addEventListener('click', () => send({ type: 'start' }));
     box.append(b);
+    if (onlyBots) {
+      const n = el('button', 'btn secondary', 'Новый турнир');
+      n.addEventListener('click', () => send({ type: 'start', new: true }));
+      box.append(n);
+    }
   } else {
-    box.append(el('p', 'muted', `Ждём, когда ${host ? host.name : 'хозяин'} начнёт новую партию`));
+    box.append(el('p', 'muted', `Ждём, когда ${host ? host.name : 'хозяин'} начнёт ${final ? 'новый турнир' : 'финал'}`));
   }
   const share = el('button', 'btn secondary', 'Позвать друзей');
   share.addEventListener('click', shareRoom);
@@ -629,7 +646,8 @@ function fallbackCopy(text, ok) {
 }
 
 function leaveRoom() {
-  if (state && state.phase === 'play' && !confirm('Выйти из партии? Дальше за тебя сыграет бот.')) return;
+  const playing = state && ['play', 'exchange'].includes(state.phase) && !state.players[state.you].out;
+  if (playing && !confirm('Выйти из партии? Дальше за тебя сыграет бот.')) return;
   send({ type: 'leave' });
   save(null); state = null;
   history.replaceState(null, '', location.pathname);

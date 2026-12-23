@@ -91,14 +91,24 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
     async def exchange_step(self, who, rng):
         """Шаг обмена 4♠ за телефон: предложить карту / отказаться или выбрать предложение."""
         ex = who.state['exchange']
-        if ex['stage'] == 'offer':
+        if ex['stage'] == 'answer':
             card = rng.choice(who.state['hand'])['id'] if rng.random() < 0.6 else None
             await who.send(type='offer', card=card)
         else:
-            offers = ex['offers']
-            self.assertTrue(offers, 'хозяину показали выбор без предложений')
-            pick = offers[0]['from'] if rng.random() < 0.7 else None
-            await who.send(type='choose', **{'from': pick})
+            to = rng.choice(ex['candidates']) if rng.random() < 0.7 else None
+            await who.send(type='choose', to=to)
+
+    async def play_tournament(self, phones, **kw):
+        """Оба раунда: после первого хозяин (phones[0]) запускает финал."""
+        first = await self.play_out(phones, **kw)
+        self.assertEqual(first['round'], 1)
+        self.assertEqual(len(first['finished']), 3)
+        await phones[0].send(type='start')
+        await phones[0].wait(lambda: phones[0].state['round'] == 2)
+        final = await self.play_out(phones, **kw)
+        self.assertEqual(len(final['finished']), 2)
+        self.assertEqual(final['standings'], final['finished'] + [first['finished'][-1]])
+        return final
 
     async def play_out(self, phones, sloppy=False, max_moves=3000, seed=7):
         """Каждый телефон ходит, когда его очередь: по подсказке, иногда пасует по желанию."""
@@ -147,33 +157,33 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         for p in phones:
             await p.wait(lambda p=p: p.state['phase'] == 'exchange')
             self.assertEqual(len(p.state['hand']), 18)
-        # первая партия серии начинается с обмена 4♠: сначала спрашивают игрока слева
+        # серия начинается с обмена: хозяин 4♠ сам выбирает, кому её предложить
         ex = phones[0].state['exchange']
-        holder = ex['holder']
-        self.assertEqual(ex['order'], [(holder + 1) % 3, (holder + 2) % 3])
-        self.assertEqual(phones[0].state['turn'], (holder + 1) % 3)
-        four = [c for c in phones[holder].state['hand'] if c.get('rank') == '4' and c.get('suit') == '♠']
-        self.assertEqual(len(four), 1)
-        left, second = phones[(holder + 1) % 3], phones[(holder + 2) % 3]
-        n = len(second.errors)
-        await second.send(type='offer', card=None)  # не его очередь
-        await second.wait(lambda: len(second.errors) > n)
-        give_left = left.state['hand'][0]
-        give_second = second.state['hand'][-1]
-        await left.send(type='offer', card=give_left['id'])
-        await second.wait(lambda: second.state['turn'] == second.state['you'])
-        self.assertEqual(second.state['exchange']['offers'], [])  # чужое предложение не видно
-        await second.send(type='offer', card=give_second['id'])
-        await phones[holder].wait(lambda: phones[holder].state['exchange']['stage'] == 'choose')
-        offers = {o['from']: o['card']['id'] for o in phones[holder].state['exchange']['offers']}
-        self.assertEqual(offers, {left.state['you']: give_left['id'], second.state['you']: give_second['id']})
-        await phones[holder].send(type='choose', **{'from': second.state['you']})
+        h = ex['holder']
+        self.assertEqual((ex['stage'], phones[0].state['turn']), ('choose', h))
+        self.assertTrue(any(c.get('rank') == '4' and c.get('suit') == '♠' for c in phones[h].state['hand']))
+        holder, partner, third = phones[h], phones[(h + 2) % 3], phones[(h + 1) % 3]
+        await holder.send(type='choose', to=partner.state['you'])
+        await partner.wait(lambda: partner.state['turn'] == partner.state['you'])
+        n = len(third.errors)
+        await third.send(type='offer', card=None)  # предлагали не ему
+        await third.wait(lambda: len(third.errors) > n)
+        give = partner.state['hand'][-1]
+        third_hand = third.state['hand']
+        await partner.send(type='offer', card=give['id'])
         for p in phones:
             await p.wait(lambda p=p: p.state['phase'] == 'play')
-        self.assertEqual(phones[0].state['turn'], second.state['you'])  # ходит новый хозяин 4♠
-        self.assertIn(give_second['id'], [c['id'] for c in phones[holder].state['hand']])
-        self.assertTrue(any(c.get('rank') == '4' and c.get('suit') == '♠' for c in second.state['hand']))
-        self.assertIn(give_left['id'], [c['id'] for c in left.state['hand']])
+        self.assertEqual(phones[0].state['turn'], partner.state['you'])  # ходит новый хозяин 4♠
+        self.assertIn(give, holder.state['hand'])
+        self.assertTrue(any(c.get('rank') == '4' and c.get('suit') == '♠' for c in partner.state['hand']))
+        # двое знают карту, третьему сервер не прислал о ней ничего
+        name = 'Джокер' if give.get('joker') else give['rank'] + give['suit']
+        for p in (holder, partner):
+            self.assertIn(name, p.state['log'][-1]['t'])
+        self.assertEqual(third.state['hand'], third_hand)
+        hidden = json.dumps({k: v for k, v in third.state.items() if k != 'hand'}, ensure_ascii=False)
+        self.assertNotIn(name, hidden)
+        self.assertIn('обменялись', third.state['log'][-1]['t'])
         # все 54 карты разные
         ids = {c['id'] for p in phones for c in p.state['hand']}
         self.assertEqual(len(ids), 54)
@@ -213,23 +223,39 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         ranks = [c.get('r', 999) for c in st['discard']]
         self.assertEqual(ranks, sorted(ranks))
 
+        first = await self.play_out(phones, sloppy=True)
+        loser = first['finished'][-1]
+        self.assertEqual(sum(pl['wins'] for pl in first['players']), 0)
+        self.assertTrue(first['players'][loser]['out'])
+        # финал: раздали на троих, но рука выбывшего закрыта и никому не видна
+        await phones[0].send(type='start', new=True)  # пропустить финал нельзя: в нём люди
+        for p in phones:
+            await p.wait(lambda p=p: p.state['round'] == 2)
+        self.assertEqual([len(p.state['hand']) for p in phones], [0 if i == loser else 18 for i in range(3)])
+        self.assertEqual(phones[0].state['turn'], first['finished'][0])
+        self.assertNotIn('exchange', phones[0].state)
+        n = len(phones[loser].errors)
+        await phones[loser].send(type='pass')
+        await phones[loser].wait(lambda: len(phones[loser].errors) > n)
         final = await self.play_out(phones, sloppy=True)
-        self.assertEqual(len(final['finished']), 3)
-        self.assertEqual(sum(pl['losses'] for pl in final['players']), 1)
+        self.assertEqual(final['standings'], final['finished'] + [loser])
+        self.assertEqual([pl['wins'] for pl in final['players']],
+                         [int(i == final['finished'][0]) for i in range(3)])
         for p in phones:  # у всех одинаковый итог
             await p.wait(lambda p=p: p.state['phase'] == 'over')
-            self.assertEqual(p.state['finished'], final['finished'])
+            self.assertEqual(p.state['standings'], final['standings'])
 
-        # ещё две партии подряд; начинает следующий по кругу
+        # ещё два турнира подряд; начинает следующий по кругу
         for game_no in (2, 3):
             await phones[0].send(type='start')
-            # состав тот же — серия продолжается: без обмена, начинает следующий по кругу
+            # состав тот же — серия продолжается: без обмена
             await phones[0].wait(lambda: phones[0].state['phase'] == 'play')
+            self.assertEqual(phones[0].state['round'], 1)
             self.assertNotIn('exchange', phones[0].state)
             self.assertEqual(phones[0].state['turn'], (game_no - 1) % 3)
-            final = await self.play_out(phones)
+            final = await self.play_tournament(phones)
         self.assertEqual(final['gamesPlayed'], 3)
-        self.assertEqual(sum(pl['losses'] for pl in final['players']), 3)
+        self.assertEqual(sum(pl['wins'] for pl in final['players']), 3)
         for p in phones:
             await p.close()
 
@@ -238,8 +264,7 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         await phones[0].send(type='start')
         await phones[0].wait(lambda: phones[0].state['phase'] in ('play', 'exchange'))
         self.assertEqual(sum(pl['bot'] for pl in phones[0].state['players']), 2)
-        final = await self.play_out(phones)
-        self.assertEqual(len(final['finished']), 3)
+        await self.play_tournament(phones)
         await phones[0].close()
 
     async def test_quick_game_with_bots(self):
@@ -258,8 +283,7 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         await friend.send(type='join', nick='Даня', code=me.code)
         await friend.wait(lambda: friend.errors)
         self.assertIn('Партия уже идёт', friend.errors[-1])
-        final = await self.play_out([me])
-        self.assertEqual(len(final['finished']), 3)
+        await self.play_tournament([me])
         # после партии друг по коду садится на место бота
         await friend.send(type='join', nick='Даня', code=me.code)
         await friend.wait(lambda: friend.state is not None)
@@ -270,7 +294,7 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         await me.wait(lambda: me.state['phase'] in ('play', 'exchange'))
         # состав сменился — это новая серия, снова обмен 4♠
         self.assertTrue(me.state['log'][0]['t'].startswith('Новая серия'))
-        final = await self.play_out([me, friend])
+        final = await self.play_tournament([me, friend])
         self.assertEqual(final['gamesPlayed'], 2)
         for p in (me, friend):
             await p.close()
@@ -311,7 +335,7 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
             server.BOT_DELAY = old
 
     async def test_leave_mid_game_bot_takes_seat(self):
-        """Игрок ушёл посреди партии: за него сразу ходит бот, в следующей партии место — боту."""
+        """Игрок ушёл посреди партии: за него сразу ходит бот, в следующем раунде место — боту."""
         phones = await self.make_room(['Таир', 'Даня', 'Ержан'])
         await phones[0].send(type='start')
         await phones[0].wait(lambda: phones[0].state['phase'] in ('play', 'exchange'))
@@ -327,8 +351,30 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         seat = phones[0].state['players'][1]
         self.assertIn('бот', seat['name'])
         final = await self.play_out([phones[0], phones[2]])
-        self.assertEqual(final['gamesPlayed'], 2)
+        self.assertEqual(final['gamesPlayed'], 1)
         for p in (phones[0], phones[2]):
+            await p.close()
+
+    async def test_skip_final_of_bots_and_host_leaves(self):
+        """Финал одних ботов можно пропустить; ушёл хозяин — игру начинает другой человек."""
+        phones = await self.make_room(['Таир', 'Даня'])
+        await phones[0].send(type='start')
+        await phones[0].wait(lambda: phones[0].state['phase'] in ('play', 'exchange'))
+        room = server.rooms[phones[0].code]
+        await self.play_out(phones)
+        room.eliminated = 1  # пусть выбыл Даня, а Таир потом вышел: в финале одни боты
+        room.game.finished = [0, 2, 1]
+        await phones[0].send(type='leave')
+        await phones[1].wait(lambda: phones[1].state['players'][0]['left'])
+        await phones[1].send(type='start', new=True)
+        await phones[1].wait(lambda: phones[1].state['phase'] != 'over')
+        self.assertEqual(phones[1].state['round'], 1)
+        self.assertFalse(any(pl['out'] for pl in phones[1].state['players']))
+        self.assertTrue(phones[1].state['players'][1]['host'])
+        await self.play_out([phones[1]])
+        await phones[1].send(type='start')
+        await phones[1].wait(lambda: phones[1].state['round'] == 2)
+        for p in phones:
             await p.close()
 
     async def test_reconnect_and_away_player(self):
