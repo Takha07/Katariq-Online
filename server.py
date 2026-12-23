@@ -24,6 +24,7 @@ import time
 from aiohttp import web, WSMsgType
 
 import katariq_rules as R
+from store import Store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, 'static')
@@ -38,6 +39,8 @@ MAX_NICK = 16
 MAX_LOG = 40
 
 rooms = {}
+store = None                # куда сохраняются комнаты (None — только в памяти)
+load_lock = asyncio.Lock()
 
 
 def clean_nick(text):
@@ -139,6 +142,35 @@ class Room:
         for i, s in enumerate(self.seats):
             if s.ws is not None:
                 await send(s.ws, self.state_for(i))
+        if store is not None and rooms.get(self.code) is self:
+            store.save_soon(self)
+
+    # ---------- сохранение
+
+    FIELDS = ('code', 'host', 'log', 'wins', 'games_played', 'round', 'eliminated', 'standings',
+              'touched', 'last_event', 'seq')
+
+    def dump(self):
+        d = {k: getattr(self, k) for k in self.FIELDS}
+        d['seats'] = [[s.name, s.is_bot, s.token, s.left] for s in self.seats]
+        d['played'] = [c.uid for c in self.played]
+        d['game'] = None if self.game is None else R.dump_game(self.game)
+        return d
+
+    @classmethod
+    def load(cls, d):
+        room = cls(d['code'])
+        for k in cls.FIELDS:
+            setattr(room, k, d[k])
+        for name, is_bot, token, left in d['seats']:
+            seat = Seat(name, is_bot, token)
+            seat.left = left
+            seat.away_since = None if is_bot else time.time()
+            room.seats.append(seat)
+        deck = {c.uid: c for c in R.make_deck()}
+        room.played = [deck[i] for i in d['played']]
+        room.game = None if d['game'] is None else R.load_game(d['game'], deck)
+        return room
 
     def add_log(self, text, kind='info', only=None):
         """only — места, которым видна запись (None — всем)."""
@@ -240,14 +272,17 @@ class Room:
                 self.last_event = {'kind': 'over', 'loser': loser}
         return g
 
+    def has_people(self):
+        return any(s.ws is not None for s in self.seats)
+
     def schedule(self):
         """Если сейчас ход бота или отключившегося игрока — ходим за него чуть позже."""
         if self.task is not None and not self.task.done():
             self.task.cancel()
         self.task = None
         g = self.game
-        if g is None or g.over:
-            return
+        if g is None or g.over or not self.has_people():
+            return  # никого нет на связи — партия ждёт
         seat = self.seats[g.turn]
         if seat.is_bot or seat.left:
             delay = BOT_DELAY
@@ -289,10 +324,53 @@ async def send(ws, data):
         pass
 
 
-def new_code():
+class StoreDown(Exception):
+    """Хранилище не ответило: комната, возможно, есть, но прочитать её не вышло."""
+
+
+async def find_room(code):
+    """Комната из памяти, а после перезапуска сервера — из хранилища."""
+    code = norm_code(code)
+    if code in rooms or store is None or not code:
+        return rooms.get(code)
+    async with load_lock:
+        if code not in rooms:
+            try:
+                data = await store.load(code)
+            except Exception as e:
+                raise StoreDown from e
+            if data is not None:
+                rooms[code] = Room.load(data)
+        return rooms.get(code)
+
+
+async def lose_room(room):
+    """Комнату забрал новый сервер: отпускаем игроков, они сами подключатся к нему."""
+    if rooms.get(room.code) is room:
+        del rooms[room.code]
+    if room.task is not None:
+        room.task.cancel()
+    for s in room.seats:
+        if s.conn is not None:
+            conn, s.conn = s.conn, None
+            conn.room = conn.idx = None
+            close_soon(conn.ws)
+
+
+closing = set()
+
+
+def close_soon(ws):
+    """Закрыть соединение, не дожидаясь ответа: на том конце телефона уже может не быть."""
+    t = asyncio.get_running_loop().create_task(ws.close())
+    closing.add(t)
+    t.add_done_callback(closing.discard)
+
+
+async def new_code():
     for _ in range(1000):
         code = ''.join(random.choice(CODE_LETTERS) for _ in range(4))
-        if code not in rooms:
+        if code not in rooms and not (store is not None and await store.exists(code)):
             return code
     raise RuntimeError('нет свободных кодов')
 
@@ -336,9 +414,13 @@ class Conn:
             seat.conn = None
             old.room = old.idx = None
             await send(old.ws, {'type': 'kicked', 'text': 'Ты зашёл в эту комнату с другого окна.'})
-            await old.ws.close()
+            close_soon(old.ws)
         if self.room is not None and (self.room is not room or self.idx != idx):
             await self.detach(leaving=True)
+        if not room.has_people():  # все были отключены — даём остальным время вернуться
+            for s in room.seats:
+                if s.away_since is not None:
+                    s.away_since = time.time()
         self.room, self.idx = room, idx
         seat.conn = self
         seat.away_since = None
@@ -353,7 +435,7 @@ class Conn:
             if not nick:
                 return await self.error('Напиши ник')
             cleanup_rooms()
-            room = Room(new_code())
+            room = Room(await new_code())
             rooms[room.code] = room
             room.seats.append(Seat(nick, False, secrets.token_urlsafe(12)))
             room.add_log(f'{nick} создал комнату.', 'sys')
@@ -366,7 +448,7 @@ class Conn:
 
         if t == 'join':
             nick = clean_nick(msg.get('nick'))
-            room = rooms.get(norm_code(msg.get('code')))
+            room = await find_room(msg.get('code'))
             if not nick:
                 return await self.error('Напиши ник')
             if room is None:
@@ -397,7 +479,7 @@ class Conn:
             return await self.attach(room, where)
 
         if t == 'rejoin':
-            room = rooms.get(norm_code(msg.get('code')))
+            room = await find_room(msg.get('code'))
             token = msg.get('token')
             if room:
                 for i, s in enumerate(room.seats):
@@ -496,6 +578,8 @@ class Conn:
             room.add_log(f'{seat.name} вышел из комнаты.', 'sys')
             if not any(not s.is_bot for s in room.seats):
                 del rooms[room.code]
+                if store is not None:
+                    await store.delete(room.code)
                 return
             if room.host == idx or room.host >= len(room.seats):
                 room.host = 0
@@ -517,6 +601,7 @@ async def ws_handler(request):
     ws = web.WebSocketResponse(heartbeat=25, max_msg_size=8192)
     await ws.prepare(request)
     conn = Conn(ws)
+    request.app[SOCKETS].add(ws)
     try:
         async for m in ws:
             if m.type != WSMsgType.TEXT:
@@ -531,7 +616,10 @@ async def ws_handler(request):
                 await send(ws, {'type': 'pong'})
                 continue
             await conn.handle(msg)
+    except StoreDown:
+        await ws.close()   # телефон сам попробует ещё раз
     finally:
+        request.app[SOCKETS].discard(ws)
         await conn.detach()
     return ws
 
@@ -545,8 +633,32 @@ async def health(request):
     return web.Response(text='ok')
 
 
+SOCKETS = web.AppKey('sockets', set)     # открытые соединения
+
+
+async def open_store(app):
+    global store, load_lock
+    url = os.environ.get('REDIS_URL')
+    store, load_lock = (Store(url, ROOM_TTL) if url else None), asyncio.Lock()
+    if store is not None:
+        store.on_lost = lose_room
+
+
+async def shut_down(app):
+    """Сервер останавливают: сохраняем комнаты и отпускаем телефоны — они подключатся к новому."""
+    if store is not None:
+        for room in list(rooms.values()):
+            store.save_soon(room)
+    await asyncio.gather(*(ws.close(code=1001) for ws in list(app[SOCKETS])), return_exceptions=True)
+    if store is not None:
+        await store.close()
+
+
 def make_app():
     app = web.Application()
+    app[SOCKETS] = set()
+    app.on_startup.append(open_store)
+    app.on_shutdown.append(shut_down)
     app.router.add_get('/', index)
     app.router.add_get('/ws', ws_handler)
     app.router.add_get('/health', health)

@@ -507,6 +507,27 @@ class Game:
         return []
 
 
+def dump_game(g):
+    """Партия в виде простых данных (для сохранения). Карта — это её номер uid."""
+    ids = lambda cards: [c.uid for c in cards]
+    return {'names': [p.name for p in g.players], 'bots': [p.is_bot for p in g.players],
+            'hands': [ids(p.hand) for p in g.players], 'dead': ids(g.dead), 'turn': g.turn,
+            'current': None if g.current is None else ids(g.current.cards), 'owner': g.owner,
+            'passed': sorted(g.passed), 'finished': g.finished, 'over': g.over, 'exchange': g.exchange}
+
+
+def load_game(d, deck):
+    """Обратно из dump_game. deck — все карты по номерам: {uid: Card}."""
+    cards = lambda ids: [deck[i] for i in ids]
+    g = Game(d['names'], d['bots'])
+    for p, hand in zip(g.players, d['hands']):
+        p.hand = cards(hand)
+    g.dead, g.turn, g.owner = cards(d['dead']), d['turn'], d['owner']
+    g.current = None if d['current'] is None else make_combo(cards(d['current']))
+    g.passed, g.finished, g.over, g.exchange = set(d['passed']), d['finished'], d['over'], d['exchange']
+    return g
+
+
 def simulate(seed=None, names=('Игрок', 'Бот 1', 'Бот 2'), max_steps=2000, exchange=False,
              first=0, out=None):
     """Партия, где за всех ходят боты. Возвращает (игра, список событий). Нужна для проверок."""

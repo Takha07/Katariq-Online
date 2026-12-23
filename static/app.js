@@ -28,31 +28,52 @@ function wsUrl() {
 
 function connect() {
   if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
-  ws = new WebSocket(wsUrl());
-  ws.onopen = () => {
+  const sock = ws = new WebSocket(wsUrl());
+  lastHeard = Date.now();
+  sock.onopen = () => {
     reconnectDelay = 500;
+    lastHeard = Date.now();
     $('conn').classList.add('hidden');
-    if (pendingAction) { send(pendingAction); pendingAction = null; }
+    const todo = pendingAction;
+    pendingAction = null;
+    // ход, нажатый без связи, не отправляем: за это время на столе всё могло измениться
+    if (todo && (todo.type === 'create' || todo.type === 'join')) send(todo);
     else if (session) send({ type: 'rejoin', code: session.code, token: session.token });
   };
-  ws.onmessage = (e) => onMessage(JSON.parse(e.data));
-  ws.onclose = () => {
-    ws = null;
-    if (session || pendingAction) $('conn').classList.remove('hidden');
-    setTimeout(() => { if (session || pendingAction) connect(); }, reconnectDelay);
-    reconnectDelay = Math.min(reconnectDelay * 1.7, 5000);
-  };
+  sock.onmessage = (e) => { lastHeard = Date.now(); onMessage(JSON.parse(e.data)); };
+  sock.onclose = () => { if (ws === sock) lostLink(reconnectDelay); };
+}
+
+let lastHeard = 0;             // когда сервер последний раз ответил
+let retryTimer = null;
+
+function lostLink(delay) {
+  const sock = ws;
+  ws = null;
+  if (sock) sock.close();
+  if (session || pendingAction) $('conn').classList.remove('hidden');
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => { if (session || pendingAction) connect(); }, delay);
+  reconnectDelay = Math.min(reconnectDelay * 1.7, 5000);
 }
 
 function send(obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
-  else { pendingAction = obj; connect(); }
+  else { pendingAction = obj; if (session) $('conn').classList.remove('hidden'); connect(); }
 }
 
-setInterval(() => { if (ws && ws.readyState === 1) ws.send('{"type":"ping"}'); }, 20000);
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && session) connect();
-});
+// Проверка связи: спросили — и за 5 секунд тишина, значит соединение мёртвое
+// (так бывает при смене Wi-Fi на мобильный интернет). Подключаемся заново.
+function checkLink() {
+  if (!ws) { if (session) connect(); return; }
+  if (ws.readyState !== 1) return;
+  const sock = ws, asked = Date.now();
+  sock.send('{"type":"ping"}');
+  setTimeout(() => { if (ws === sock && lastHeard < asked) lostLink(0); }, 5000);
+}
+setInterval(() => { if (ws) checkLink(); }, 15000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkLink(); });
+window.addEventListener('online', checkLink);
 
 function onMessage(m) {
   switch (m.type) {
