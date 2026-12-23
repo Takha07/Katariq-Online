@@ -277,15 +277,20 @@ class FourSpadesExchange(unittest.TestCase):
         h = g.exchange['holder']
         o = (h + 1) % 3
         g.players[o].hand = cards(K.THREE, K.THREE, K.TWO) + [joker()] + cards(5, 5, 9, 12)
-        self.assertEqual(g.bot_exchange_answer(o).rank, 9)  # есть сильные карты — отдаёт девятку
-        g.players[o].hand = cards(5, 6, 7, 9)
-        self.assertIsNone(g.bot_exchange_answer(o))  # слабая рука — не платит
-        g.players[h].hand = cards(4, 6, 9)
-        self.assertIn(g.bot_exchange_choose(), (o, (h + 2) % 3))  # одинокая 4♠ не нужна
-        g.players[h].hand = cards(4, 4, 9)
-        self.assertIsNone(g.bot_exchange_choose())  # пару четвёрок не ломает
-        g.players[h].hand = cards(4, 5, 6, 7)
-        self.assertIsNone(g.bot_exchange_choose())  # и катарик тоже
+        self.assertEqual(g.bot_exchange_answer(o).rank, 9)  # младшая одиночная от девятки
+        g.players[o].hand = cards(5, 7, 10, 10, K.TWO)
+        self.assertEqual(g.bot_exchange_answer(o).rank, 7)  # таких нет — старшая из мелких
+        g.players[o].hand = cards(5, 5, 10, 10, K.TWO)
+        self.assertIsNone(g.bot_exchange_answer(o))  # пары не ломает, двойку бережёт
+        for hand in (cards(4, 6, 9), cards(4, 4, 9), cards(4, 5, 6, 7)):
+            g.players[h].hand = hand
+            self.assertIn(g.bot_exchange_choose(), (o, (h + 2) % 3))  # хозяин хочет меняться всегда
+        g.exchange['refused'] = [o]
+        self.assertEqual(g.bot_exchange_choose(), (h + 2) % 3)  # отказал один — идёт ко второму
+
+    def test_exchange_between_bots_usually_happens(self):
+        swaps = sum(any(ev[0] == 'swap' for ev in K.simulate(seed, exchange=True)[1]) for seed in range(100))
+        self.assertGreater(swaps, 90)
 
     def test_simulated_games_with_exchange_finish(self):
         swaps = 0

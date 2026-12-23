@@ -467,12 +467,15 @@ function renderPile(ev) {
   if (t) pile.style.height = '';
 }
 
-// Бита: мелкие карты по кругу вдоль края стола, по старшинству (4 … 3, джокеры).
+// Бита: мелкие карты по кругу вдоль края стола, по порядку ходов, начиная слева сверху.
+let inDiscard = null;   // что лежало в бите в прошлый раз
 function renderDiscard() {
   const st = state;
   const box = $('discard');
   box.innerHTML = '';
   const cards = st.discard || [];
+  const before = inDiscard;
+  inDiscard = new Set(cards.map((c) => c.id));
   const felt = box.parentElement;
   const W = felt.clientWidth, H = felt.clientHeight;
   if (!cards.length || W < 60 || H < 60) return;
@@ -506,7 +509,81 @@ function renderDiscard() {
     d.style.left = Math.round(x) + 'px';
     d.style.top = Math.round(y) + 'px';
     box.append(d);
+    // только что ушедшие со стола карты перелетают на своё место
+    if (before && !before.has(c.id)) {
+      play(d, [{ transform: `translate(${W / 2 - x - mw / 2}px, ${H / 2 - y - mh / 2}px) scale(2.4)`, opacity: 0.2 }, { transform: 'none', opacity: 0.9 }],
+        { duration: 420, easing: 'ease-out' });
+    }
   });
+}
+
+// ------------------------------------------------------------------ анимации
+// Если в телефоне включено «уменьшить движение», ничего не двигаем.
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function play(node, frames, opts) {
+  return calm.matches ? null : node.animate(frames, { fill: 'backwards', ...opts });
+}
+
+// где на экране сидит игрок i
+function seatBox(i) {
+  const rel = (i - state.you + 3) % 3;
+  return $(rel === 0 ? 'hand' : rel === 1 ? 'oppL' : 'oppR').getBoundingClientRect();
+}
+
+function animate(ev) {
+  if (ev.kind === 'deal') dealCards();
+  else if (ev.kind === 'pass') say(ev.who, 'Пас');
+  else if (ev.kind === 'reset' && ev.passed != null) say(ev.passed, 'Пас');
+  else if (ev.kind === 'ask') say(ev.who, 'Меняю 4♠!');
+  else if (ev.kind === 'refuse') say(ev.who, 'Не хочу');
+  else if (ev.kind === 'keep') say(ev.who, 'Оставлю себе');
+  else if (ev.kind === 'swap') { flyBack(ev.who, ev.to); flyBack(ev.to, ev.who); }
+}
+
+// раздача: карты по одной слетают из центра стола в руку
+function dealCards() {
+  const t = document.querySelector('.felt').getBoundingClientRect();
+  [...$('hand').children].forEach((d, k) => {
+    const r = d.getBoundingClientRect();
+    play(d, [{ transform: `translate(${t.left + t.width / 2 - r.left - r.width / 2}px, ${t.top + t.height / 2 - r.top - r.height / 2}px) scale(.5)`, opacity: 0 },
+      { opacity: 1, offset: 0.3 }, { transform: 'none', opacity: 1 }],
+    { duration: 300, delay: k * 28, easing: 'cubic-bezier(.2,.8,.3,1)' });
+  });
+}
+
+// обмен: карта рубашкой вверх летит от игрока к игроку — какая она, не видно никому
+function flyBack(from, to) {
+  if (calm.matches) return;
+  const a = seatBox(from), b = seatBox(to);
+  const d = el('div', 'fly-back');
+  const at = (r) => `translate(${r.left + r.width / 2 - 24}px, ${r.top + r.height / 2 - 34}px)`;
+  document.body.append(d);
+  play(d, [{ transform: at(a) + ' scale(.6)', opacity: 0 }, { transform: at(a) + ' scale(1.1)', opacity: 1, offset: 0.2 },
+    { transform: at(b) + ' scale(1.1)', opacity: 1, offset: 0.8 }, { transform: at(b) + ' scale(.6)', opacity: 0 }],
+  { duration: 1000, easing: 'ease-in-out' }).onfinish = () => d.remove();
+}
+
+// облачко со словом над игроком
+function say(who, text) {
+  const r = seatBox(who);
+  const b = el('div', 'bubble', text);
+  b.style.left = (r.left + r.width / 2) + 'px';
+  b.style.top = (who === state.you ? r.top - 14 : r.top + r.height / 2) + 'px';
+  document.body.append(b);
+  setTimeout(() => b.remove(), 1100);
+}
+
+// победа в турнире: сыплются квадратики
+function confetti(box) {
+  if (calm.matches) return;
+  for (let k = 0; k < 44; k++) {
+    const p = el('i', 'confetti');
+    p.style.left = Math.random() * 100 + '%';
+    p.style.background = ['#f1c75b', '#5bdc62', '#55aaff', '#cf8bff', '#ff9d2e', '#fff'][k % 6];
+    p.style.animationDelay = (Math.random() * 1.2).toFixed(2) + 's';
+    box.append(p);
+  }
 }
 
 function boom() {
@@ -546,7 +623,8 @@ function renderGame(ev) {
   $('ticker').textContent = last && last.k !== 'play' ? last.t : '';
   renderLog();
   renderHand();
-  renderOverlay();
+  renderOverlay(ev);
+  if (ev) animate(ev);
 }
 
 function renderLog() {
@@ -555,7 +633,7 @@ function renderLog() {
   for (const it of state.log) ol.append(el('li', it.k, it.t));
 }
 
-function renderOverlay() {
+function renderOverlay(ev) {
   const st = state;
   const ov = $('overlay');
   if (st.phase !== 'over') { ov.classList.add('hidden'); ov.innerHTML = ''; ov.dataset.key = ''; return; }
@@ -608,6 +686,7 @@ function renderOverlay() {
   leave.addEventListener('click', leaveRoom);
   box.append(share, leave);
   ov.append(box);
+  if (final && ev && ev.kind === 'over') confetti(ov);
 }
 
 // ------------------------------------------------------------------ всплывающее

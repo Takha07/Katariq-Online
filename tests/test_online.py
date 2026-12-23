@@ -220,8 +220,9 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(st['discard'])
         self.assertEqual(len(st['discard']) + table + sum(pl['cards'] for pl in st['players']), 54)
         self.assertEqual([c['id'] for c in phones[1].state['discard']], [c['id'] for c in st['discard']])
-        ranks = [c.get('r', 999) for c in st['discard']]
-        self.assertEqual(ranks, sorted(ranks))
+        # бита лежит по порядку ходов
+        room = server.rooms[phones[0].code]
+        self.assertEqual([c['id'] for c in st['discard']], [c.uid for c in room.played][:len(st['discard'])])
 
         first = await self.play_out(phones, sloppy=True)
         loser = first['finished'][-1]

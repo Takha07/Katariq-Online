@@ -125,8 +125,8 @@ class Room:
             st['finished'] = list(g.finished)
             # бита видна всем: все сыгранные карты, кроме комбинации, что сейчас лежит на столе
             on_table = {id(c) for c in g.current.cards} if g.current is not None else set()
-            st['discard'] = [card_json(c) for c in sorted(
-                (c for c in self.played if id(c) not in on_table), key=R.Card.sort_key)]
+            # в том порядке, в каком ходили
+            st['discard'] = [card_json(c) for c in self.played if id(c) not in on_table]
             ex = g.exchange
             if ex:
                 st['exchange'] = {
@@ -198,6 +198,7 @@ class Room:
     def apply_events(self, events):
         g = self.game
         self.seq += 1
+        passed = next((ev[1] for ev in events if ev[0] == 'pass'), None)
         for ev in events:
             kind = ev[0]
             if kind == 'play':
@@ -215,7 +216,7 @@ class Room:
             elif kind == 'reset':
                 _, leader, combo, owner = ev
                 self.add_log(f'Все спасовали. Новый круг начинает {self.seats[leader].name}.', 'sys')
-                self.last_event = {'kind': 'reset', 'who': leader}
+                self.last_event = {'kind': 'reset', 'who': leader, 'passed': passed}
             elif kind == 'ask':
                 _, h, j = ev
                 self.add_log(f'{self.seats[h].name} предлагает 4♠ игроку {self.seats[j].name}.', 'sys')

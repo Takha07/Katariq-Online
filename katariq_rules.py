@@ -434,23 +434,18 @@ class Game:
         return [('keep', h)]
 
     def bot_exchange_choose(self):
-        """Бот-хозяин предлагает 4♠, если она лишняя: не в паре и не в катарике 4-5-6-7."""
-        hand = self.players[self.exchange['holder']].hand
-        ranks = Counter(c.rank for c in hand if not c.is_joker)
-        if ranks[4] > 1 or all(ranks[r] for r in (5, 6, 7)):
-            return None
+        """Бот всегда хочет избавиться от 4♠ — самой слабой карты, взамен подойдёт любая.
+        Откажет один — предложит второму."""
         return self.rng.choice(self.exchange_candidates())
 
     def bot_exchange_answer(self, i):
-        """Бот платит за право ходить первым, если есть хоть пара сильных карт:
-        отдаёт младшую одиночную карту от 9 до туза."""
+        """Бот платит за право ходить первым одиночной картой, чтобы не ломать пары:
+        младшей от 9 до туза, а если таких нет — старшей из мелких. Нет одиночных — отказ."""
         hand = self.players[i].hand
-        strong = sum(1 for c in hand if c.is_joker or c.rank >= TWO)
         counts = Counter(c.key for c in hand)
-        singles = [c for c in hand if not c.is_joker and counts[c.key] == 1 and 9 <= c.rank <= 14]
-        if strong < 2 or not singles:
-            return None
-        return min(singles, key=Card.sort_key)
+        singles = sorted((c for c in hand if not c.is_joker and counts[c.key] == 1 and c.rank < TWO),
+                         key=Card.sort_key)
+        return next((c for c in singles if c.rank >= 9), singles[-1] if singles else None)
 
     def bot_exchange(self, i=None):
         """Сделать шаг обмена за бота (или за отключившегося игрока)."""
