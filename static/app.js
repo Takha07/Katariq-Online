@@ -4,6 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const STORE = 'katariq.session';
 const NICK = 'katariq.nick';
+const THEME = 'katariq.theme';
 const COLORS = ['#e0753a', '#3a8fe0', '#b45ad6', '#2fae7a', '#d6485a', '#c9a227'];
 
 let ws = null;
@@ -797,6 +798,23 @@ $('btnPass').addEventListener('click', () => {
   send(state && state.phase === 'exchange' ? { type: 'offer', card: null } : { type: 'pass' });
 });
 $('btnHint').addEventListener('click', () => send({ type: 'hint' }));
+
+// ---------- тема оформления: у каждого своя, хранится в телефоне
+const THEMES = { pixel: '#12382c', classic: '#0b3b2b' };   // цвет шапки браузера
+
+function markTheme(name) {
+  document.querySelector('meta[name="theme-color"]').content = THEMES[name];
+  document.querySelectorAll('[data-theme-pick]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.themePick === name));
+}
+function setTheme(name) {
+  localStorage.setItem(THEME, name);
+  const css = $('themeCss');
+  css.onload = () => { if (state && state.phase !== 'lobby') renderGame(null); };   // размеры в темах разные
+  css.href = css.href.replace(/\w+\.css/, name + '.css');
+  markTheme(name);
+}
+document.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => setTheme(b.dataset.themePick)));
+markTheme(localStorage.getItem(THEME) === 'classic' ? 'classic' : 'pixel');
 
 let resizeTimer = null;
 window.addEventListener('resize', () => {

@@ -1,3 +1,4 @@
+/* Тема «Пиксельная». Общее для всех тем — в common.css. */
 /* Пиксельные шрифты: PressStart — для заголовков, Handjet — для кнопок, имён и карт. Пояснения и правила набраны обычным:
    мелкий пиксельный текст читать тяжело. */
 @font-face { font-family: Handjet; font-weight: 400 700; font-display: swap; src: url(fonts/handjet-latin.woff2) format("woff2"); }
@@ -265,29 +266,6 @@ button, input { font: inherit; color: inherit; }
   animation: boom 1s ease-out forwards;
 }
 @keyframes boom { 0% { transform: scale(.3); opacity: 0 } 25% { transform: scale(1.15); opacity: 1 } 100% { transform: scale(1); opacity: 0 } }
-
-/* обмен, реплики, победа */
-.fly-back {
-  position: fixed; left: 0; top: 0; width: 48px; height: 68px; z-index: 40; pointer-events: none;
-  background: repeating-conic-gradient(#8e1f2a 0 25%, #c2424d 0 50%) 0 0 / 12px 12px;
-  border: 3px solid var(--paper); box-shadow: var(--edge);
-}
-.bubble {
-  position: fixed; z-index: 15; pointer-events: none; transform: translate(-50%, -50%); white-space: nowrap;
-  background: var(--paper); color: var(--black); font: 700 22px/1 var(--pixel); padding: 8px 12px;
-  box-shadow: var(--edge); animation: bubble 1.1s steps(12) forwards;
-}
-@keyframes bubble { 0% { transform: translate(-50%, 0) scale(.5); opacity: 0 } 15%, 75% { transform: translate(-50%, -50%); opacity: 1 } 100% { transform: translate(-50%, -110%); opacity: 0 } }
-.confetti { position: absolute; top: -12px; width: 10px; height: 10px; pointer-events: none; animation: fall 2.4s linear both; }
-@keyframes fall { to { transform: translateY(105vh) rotate(540deg); } }
-.overlay { overflow: hidden; }
-.opp.turn .avatar { animation: hop .9s steps(4) infinite; }
-@keyframes hop { 50% { transform: translateY(-4px); } }
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; animation-duration: .01s !important; animation-iteration-count: 1 !important; }
-  .bubble { animation: none !important; }
-}
 
 /* ---------- всплывающее */
 .overlay {
