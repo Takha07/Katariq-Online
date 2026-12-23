@@ -157,7 +157,7 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         for p in phones:
             await p.wait(lambda p=p: p.state['phase'] == 'exchange')
             self.assertEqual(len(p.state['hand']), 18)
-        # серия начинается с обмена: хозяин 4♠ сам выбирает, кому её предложить
+        # турнир начинается с обмена: хозяин 4♠ сам выбирает, кому её предложить
         ex = phones[0].state['exchange']
         h = ex['holder']
         self.assertEqual((ex['stage'], phones[0].state['turn']), ('choose', h))
@@ -246,14 +246,13 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
             await p.wait(lambda p=p: p.state['phase'] == 'over')
             self.assertEqual(p.state['standings'], final['standings'])
 
-        # ещё два турнира подряд; начинает следующий по кругу
-        for game_no in (2, 3):
+        # ещё два турнира тем же составом: каждый снова начинается с обмена 4♠
+        for _ in range(2):
             await phones[0].send(type='start')
-            # состав тот же — серия продолжается: без обмена
-            await phones[0].wait(lambda: phones[0].state['phase'] == 'play')
+            await phones[0].wait(lambda: phones[0].state['phase'] == 'exchange')
             self.assertEqual(phones[0].state['round'], 1)
-            self.assertNotIn('exchange', phones[0].state)
-            self.assertEqual(phones[0].state['turn'], (game_no - 1) % 3)
+            for p in phones:
+                await p.wait(lambda p=p: p.state['phase'] == 'exchange')
             final = await self.play_tournament(phones)
         self.assertEqual(final['gamesPlayed'], 3)
         self.assertEqual(sum(pl['wins'] for pl in final['players']), 3)
@@ -293,8 +292,7 @@ class OnlineTest(unittest.IsolatedAsyncioTestCase):
         # вторая партия: двое людей и один бот
         await me.send(type='start')
         await me.wait(lambda: me.state['phase'] in ('play', 'exchange'))
-        # состав сменился — это новая серия, снова обмен 4♠
-        self.assertTrue(me.state['log'][0]['t'].startswith('Новая серия'))
+        self.assertTrue(me.state['log'][0]['t'].startswith('Новый турнир'))
         final = await self.play_tournament([me, friend])
         self.assertEqual(final['gamesPlayed'], 2)
         for p in (me, friend):

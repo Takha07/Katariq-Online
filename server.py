@@ -82,12 +82,10 @@ class Room:
         self.round = 0             # раунд турнира: 1 — втроём, 2 — финал вдвоём
         self.eliminated = None     # место выбывшего в первом раунде
         self.standings = None      # итог турнира: [победитель, второй, выбывший]
-        self.first = 0             # кто начинает следующий турнир
         self.task = None           # отложенный ход бота / за отключившегося
         self.touched = time.time()
         self.last_event = None     # последнее действие — для анимации на телефоне
         self.seq = 0               # номер последнего действия
-        self.lineup = None         # состав прошлой партии: сменился — начинается новая серия
         self.played = []           # все сыгранные в партии карты (бита + то, что сейчас на столе)
 
     # ---------- рассылка
@@ -181,19 +179,11 @@ class Room:
                          f'Начинает {self.seats[self.game.turn].name}.', 'sys')
             return
         self.round, self.eliminated, self.standings = 1, None, None
-        # Обмен 4♠ — только в первой партии серии: новая комната или сменился состав.
-        lineup = tuple(id(s) for s in self.seats)
-        new_series = lineup != self.lineup
-        self.lineup = lineup
-        self.game = R.Game(names, bots, first=self.first % SEATS, exchange=new_series)
-        self.first += 1
-        g = self.game
-        if g.exchange:
-            h = g.exchange['holder']
-            self.add_log(f'Новая серия. У {self.seats[h].name} 4♠ — может предложить её на обмен. '
-                         f'Первым ходит тот, у кого окажется 4♠.', 'sys')
-        else:
-            self.add_log(f'Новый турнир, раунд 1. Начинает {self.seats[g.turn].name}.', 'sys')
+        # Каждый турнир начинается с обмена 4♠: в первом раунде она всегда у кого-то из троих.
+        self.game = R.Game(names, bots, exchange=True)
+        holder = self.seats[self.game.exchange['holder']].name
+        self.add_log(f'Новый турнир. У {holder} 4♠ — может предложить её на обмен. '
+                     f'Первым ходит тот, у кого окажется 4♠.', 'sys')
 
     def apply_events(self, events):
         g = self.game

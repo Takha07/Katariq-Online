@@ -325,7 +325,7 @@ function renderSelection() {
   $('btnHint').disabled = !myTurn || st.mustPass;
 }
 
-// ---------- обмен четвёркой пик (первая партия серии)
+// ---------- обмен четвёркой пик (начало каждого турнира)
 
 function renderExchangeButtons() {
   const st = state;
