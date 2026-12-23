@@ -213,20 +213,24 @@ function describe(c) {
   return typeNames[c.type] + ' ' + label(rs[0]) + '–' + label(rs[rs.length - 1]);
 }
 
-// --- карты
+// --- карты (рисунки — в pixel.js, подставляются через CSS)
+const SUIT_CLASS = { '♠': 'spade', '♥': 'heart', '♦': 'diamond', '♣': 'club' };
+
 function cardEl(c) {
   const d = el('div', 'card');
   d.dataset.id = c.id;
+  const corner = el('div', 'corner');
   if (c.joker) {
     d.classList.add('joker', c.color === 'black' ? 'black' : 'red');
-    const corner = el('div', 'corner');
     corner.append(el('span', 'r', 'JOKER'));
-    d.append(corner, el('div', 'pip', '★'));
+    d.append(corner, el('div', 'art'));
   } else {
     if (c.red) d.classList.add('red');
-    const corner = el('div', 'corner');
-    corner.append(el('span', 'r', c.rank), el('span', 's', c.suit));
-    d.append(corner, el('div', 'pip', c.suit));
+    d.classList.add(SUIT_CLASS[c.suit]);
+    corner.append(el('span', 'r', c.rank), el('span', 's'));
+    const face = ['J', 'Q', 'K'].includes(c.rank);
+    if (face) d.classList.add('face', 'face-' + c.rank);
+    d.append(corner, el('div', face ? 'art' : 'pip'));
   }
   return d;
 }
@@ -345,7 +349,7 @@ function renderExchangeMsg(msg) {
   msg.append(document.createTextNode('Обмен 4♠'));
   if (ex.stage === 'answer') {
     if (st.turn === st.you) {
-      msg.append(el('small', null, `${holder} предлагает тебе 4♠. Выбери одну карту взамен — получишь 4♠ и пойдёшь первым. Или откажись. Карту увидит только ${holder}, и только после обмена.`));
+      msg.append(el('small', null, `${holder} предлагает тебе 4♠. Выбери карту взамен и пойдёшь первым. Или откажись. Увидит её только ${holder}, после обмена.`));
     } else if (ex.holder === st.you) {
       msg.append(el('small', null, `Ты предлагаешь 4♠ игроку ${who}. Ждём ответ…`));
     } else {
@@ -357,10 +361,10 @@ function renderExchangeMsg(msg) {
     msg.append(el('small', null, `${holder} решает, предложить ли 4♠ на обмен…`));
     return;
   }
-  msg.append(el('small', null, 'У тебя 4♠. Кому предложишь? Взамен дадут одну карту — какую, узнаешь после обмена. У кого 4♠, тот ходит первым.'));
+  msg.append(el('small', null, 'Кому предложишь? Какую карту дадут, узнаешь после обмена. У кого 4♠, тот ходит первым.'));
   const box = el('div', 'offers');
   for (const i of ex.candidates) {
-    const b = el('button', 'btn primary', `Предложить: ${st.players[i].name}`);
+    const b = el('button', 'btn primary', st.players[i].name);
     b.addEventListener('click', () => send({ type: 'choose', to: i }));
     box.append(b);
   }
@@ -487,7 +491,8 @@ function renderDiscard() {
     if (c.joker) { d.classList.add('joker'); d.textContent = '★'; }
     else {
       if (c.red) d.classList.add('red');
-      d.append(el('span', null, c.rank), el('span', 's', c.suit));
+      d.classList.add(SUIT_CLASS[c.suit]);
+      d.append(el('span', null, c.rank), el('span', 's'));
     }
     d.style.left = Math.round(x) + 'px';
     d.style.top = Math.round(y) + 'px';
@@ -516,7 +521,7 @@ function renderGame(ev) {
   const info = $('meInfo');
   info.className = 'me-info';
   if (st.phase === 'over') info.textContent = 'Раунд окончен';
-  else if (me.out) info.textContent = `Ты выбыл — смотришь финал. Ходит ${st.players[st.turn].name}`;
+  else if (me.out) info.textContent = `Ты выбыл. Ходит ${st.players[st.turn].name}`;
   else if (me.place) info.textContent = 'Ты в финале 🎉';
   else if (st.phase === 'exchange') {
     info.textContent = st.turn === st.you ? 'Твоё решение' : 'Обмен четвёркой пик';
