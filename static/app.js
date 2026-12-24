@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 const STORE = 'katariq.session';
 const NICK = 'katariq.nick';
 const THEME = 'katariq.theme';
+const VERSION = new URL(document.currentScript.src).searchParams.get('v');   // версия этой страницы
 const COLORS = ['#e0753a', '#3a8fe0', '#b45ad6', '#2fae7a', '#d6485a', '#c9a227'];
 
 let ws = null;
@@ -80,6 +81,11 @@ function onMessage(m) {
     case 'joined':
       save({ code: m.code, token: m.token });
       history.replaceState(null, '', '?room=' + encodeURIComponent(m.code));
+      // сайт обновился, а страница старая — перезагружаем (один раз на версию, чтобы не зациклиться)
+      if (m.version && m.version !== VERSION && sessionStorage.getItem('katariq.version') !== m.version) {
+        sessionStorage.setItem('katariq.version', m.version);
+        location.reload();
+      }
       break;
     case 'state':
       onState(m);
@@ -122,6 +128,7 @@ function show(name) {
 function onState(st) {
   const prev = state;
   state = st;
+  turnEnds = st.limit == null ? null : Date.now() + st.limit * 1000;
   if (st.phase === 'lobby') { show('lobby'); renderLobby(); return; }
   if ($('game').classList.contains('hidden')) show('game');
   // карты, которых больше нет в руке, снимаем с выбора
@@ -139,6 +146,16 @@ function onState(st) {
   lastTurn = st.turn;
   lastSeq = st.seq;
 }
+
+// Последние 20 секунд на ход: предупреждаем, что скоро сходит бот.
+let turnEnds = null;
+setInterval(() => {
+  if (!state || turnEnds == null || state.turn !== state.you) return;
+  const left = Math.ceil((turnEnds - Date.now()) / 1000);
+  if (left > 20 || left < 0) return;
+  if (left === 20 && navigator.vibrate) navigator.vibrate([60, 60, 60]);
+  $('meInfo').textContent = `Ходи! Осталось ${left} с`;
+}, 1000);
 
 function avatar(name, i) {
   const a = document.createElement('div');

@@ -1,0 +1,91 @@
+/* Одинаковое в обеих темах: раскладка и размеры. Подключается до темы,
+   поэтому тема может переопределить любое правило отсюда. */
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; margin: 0; }
+button, input { font: inherit; color: inherit; }
+.hidden { display: none !important; }
+.muted { color: var(--muted); }
+.center { text-align: center; }
+#app { height: 100%; max-width: 760px; margin: 0 auto; position: relative; }
+.screen { height: 100%; display: flex; flex-direction: column; }
+.home-wrap, .lobby-wrap {
+  margin: auto; width: 100%; max-width: 400px; padding: calc(24px + var(--safe-t)) 22px calc(24px + var(--safe-b));
+  display: flex; flex-direction: column; gap: 14px;
+}
+.logo { text-align: center; margin-bottom: 8px; }
+.logo .tag { margin: 2px 0 0; color: var(--muted); }
+.logo-cards { height: 92px; position: relative; }
+.mini-card.red { color: var(--red); }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field span { color: var(--muted); font-size: 14px; }
+.join-row { display: flex; gap: 10px; }
+.fine { font-size: 13px; color: var(--muted); text-align: center; margin: 0; }
+.lobby-wrap { text-align: center; }
+.lobby-wrap > p { margin: 0; }
+.seats { list-style: none; padding: 0; margin: 6px 0; display: flex; flex-direction: column; gap: 10px; }
+.row-links { display: flex; justify-content: center; gap: 18px; }
+#game { padding-top: var(--safe-t); }
+.topbar { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px 0; }
+.room-pill b { color: var(--gold); letter-spacing: 2px; }
+.opp .top { display: flex; align-items: center; gap: 9px; }
+.opp .sub { font-size: 12px; color: var(--muted); }
+.opp .backs { position: relative; height: 34px; margin-top: 8px; }
+.badge.gold { background: var(--gold); color: #3b2600; }
+.badge.off { background: rgba(200,50,60,.35); }
+.badge.pass { background: rgba(255,255,255,.18); }
+.dots::after { content: "…"; animation: dots 1.2s steps(4) infinite; display: inline-block; width: 1em; overflow: hidden; vertical-align: bottom; }
+@keyframes dots { 0% { width: 0 } 100% { width: 1em } }
+.table { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 10px 12px; min-height: 0; }
+.pile { position: relative; height: var(--ch); width: 100%; }
+.pile-label:empty { display: none; }
+.table-msg:empty { display: none; }
+.table-msg .offers .btn.secondary { flex-basis: 90%; }
+.ticker { margin-top: 8px; text-align: center; font-size: 13px; color: var(--muted); min-height: 18px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.me { padding: 0 8px calc(10px + var(--safe-b)); }
+.me-bar { display: flex; justify-content: space-between; align-items: center; padding: 0 6px 6px; min-height: 30px; gap: 8px; }
+.me-info.turn { color: var(--gold); }
+.sel-info { font-size: 13px; color: var(--muted); text-align: right; }
+.sel-info.ok { color: #9df5c4; }
+.sel-info.bad { color: #ffb4b4; }
+.hand { position: relative; width: 100%; transition: height .2s; }
+.card.red { color: var(--red); }
+.hand .card.sel {
+  transform: translateY(calc(var(--ch) * -.26));
+}
+.hand .card.sel.low { transform: translateY(calc(var(--ch) * -.14)); }
+.hand .card.hint { animation: hintPulse 1s ease-in-out 2; }
+.hand.dim .card { filter: brightness(.86); }
+.pile .card { cursor: default; }
+.pile.fly-left .card { animation: flyL .38s cubic-bezier(.2,.8,.3,1) both; }
+.pile.fly-right .card { animation: flyR .38s cubic-bezier(.2,.8,.3,1) both; }
+.pile.fly-me .card { animation: flyMe .38s cubic-bezier(.2,.8,.3,1) both; }
+@keyframes flyL { from { transform: translate(-120px, -140px) rotate(-25deg) scale(.6); opacity: 0; } }
+@keyframes flyR { from { transform: translate(120px, -140px) rotate(25deg) scale(.6); opacity: 0; } }
+@keyframes flyMe { from { transform: translate(0, 180px) scale(.8); opacity: 0; } }
+.felt.boom { animation: shake .45s; }
+@keyframes shake {
+  0%,100% { transform: none } 20% { transform: translate(-6px, 2px) rotate(-1deg) }
+  40% { transform: translate(6px, -2px) rotate(1deg) } 60% { transform: translate(-4px, 1px) } 80% { transform: translate(3px, 0) }
+}
+@keyframes boom { 0% { transform: scale(.3); opacity: 0 } 25% { transform: scale(1.15); opacity: 1 } 100% { transform: scale(1); opacity: 0 } }
+@keyframes pop { from { transform: scale(.8); opacity: 0 } }
+.result .places { list-style: none; padding: 0; margin: 16px 0; display: flex; flex-direction: column; gap: 8px; }
+.result .places .medal { font-size: 22px; width: 28px; text-align: center; }
+.result .places .ls { font-size: 12px; color: var(--muted); }
+.result .places li.loser { background: rgba(200,50,60,.25); }
+.toast.show { transform: translate(-50%, 0); opacity: 1; }
+.conn {
+  position: fixed; left: 0; right: 0; bottom: 0; padding: 10px calc(10px + var(--safe-b));
+  background: #6b1d24; text-align: center; font-weight: 700; z-index: 60;
+}
+.sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 30; }
+@keyframes up { from { transform: translate(-50%, 100%) } }
+.rules-text p { margin: 0 0 10px; }
+.rules-text ul { margin: 0 0 10px; padding-left: 20px; }
+.log-list li.sys { color: var(--muted); }
+.log-list li.out, .log-list li.over { color: var(--gold); font-weight: 700; }
+.log-list li.pass { color: #c8d6cf; }
+.discard { position: absolute; inset: 0; pointer-events: none; z-index: 0; }
+.discard .mini.red { color: #c0262d; }
+.felt > .pile-label, .felt > .pile, .felt > .table-msg { position: relative; z-index: 1; }
