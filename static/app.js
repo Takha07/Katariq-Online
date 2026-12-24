@@ -201,7 +201,8 @@ function comboOf(cards) {
   const n = cards.length;
   if (!n) return null;
   if (n === 1) return { type: 'single', strength: cards[0].joker ? 1000 : cards[0].r, n, cards };
-  if (cards.some((c) => c.joker)) return null;
+  // два джокера — самая старшая пара; с другими картами джокер не сочетается
+  if (cards.some((c) => c.joker)) return n === 2 && cards.every((c) => c.joker) ? { type: 'pair', strength: 1000, n, cards } : null;
   const ranks = cards.map((c) => c.r).sort((a, b) => a - b);
   const distinct = [...new Set(ranks)];
   if (distinct.length === 1) {
@@ -230,6 +231,7 @@ function canBeat(nw, cur) {
 
 function describe(c) {
   if (c.type === 'single') return c.cards[0].joker ? 'джокер' : 'одиночная ' + label(c.cards[0].r);
+  if (c.type === 'pair' && c.cards[0].joker) return 'пара джокеров';
   const rs = c.cards.map((x) => x.r).sort((a, b) => a - b);
   if (['pair', 'triple', 'bomb'].includes(c.type)) return typeNames[c.type] + ' ' + label(rs[0]);
   return typeNames[c.type] + ' ' + label(rs[0]) + '–' + label(rs[rs.length - 1]);

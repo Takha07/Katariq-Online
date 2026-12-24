@@ -8,7 +8,8 @@
 * Старшинство: 4 < 5 < … < 10 < J < Q < K < A < 2 < 3, джокер — самая старшая одиночная.
   Катарик и цепочка пар идут по этому же порядку: …Q-K-A-2-3 можно, а «через край» 3-4 нельзя.
 * Ходы: одиночная, пара, тройка, бомба (4 одинаковые), катарик (4+ карты подряд),
-  цепочка пар (3+ пары подряд). Джокер ходит только одиночной картой.
+  цепочка пар (3+ пары подряд). Джокер ходит одиночной картой, а два джокера — самая старшая
+  пара. С другими картами джокер не сочетается.
 * Бить нужно той же комбинацией, но старше; катарик и цепочку пар — той же длины.
   Тройка бьёт одиночную, пару, катарик и цепочку пар. Бомба бьёт всё,
   а её саму — только старшая бомба.
@@ -128,6 +129,8 @@ class Combo:
             if self.cards[0].is_joker:
                 return 'джокер'
             return f"одиночная {rank_label(self.cards[0].rank)}"
+        if t == 'pair' and self.has_joker:
+            return 'пара джокеров'
         if t in ('pair', 'triple', 'bomb'):
             return f"{TYPE_NAMES[t]} {rank_label(self.cards[0].rank)}"
         lo, hi = rank_label(self.cards[0].rank), rank_label(self.cards[-1].rank)
@@ -148,7 +151,8 @@ def determine_type(cards):
     if n == 1:
         return 'single'
     if any(c.is_joker for c in cards):
-        return 'invalid'  # джокер ходит только одиночной картой
+        # два джокера — пара; с другими картами джокер не сочетается
+        return 'pair' if n == 2 and all(c.is_joker for c in cards) else 'invalid'
     ranks = sorted(c.rank for c in cards)
     distinct = sorted(set(ranks))
     if len(distinct) == 1:  # одинаковые: бомбу проверяем раньше цепочки пар
@@ -226,6 +230,8 @@ def all_combos(hand):
             combos.append(Combo('bomb', cards[:4]))
     if jokers:
         combos.append(Combo('single', jokers[:1]))
+    if len(jokers) == 2:
+        combos.append(Combo('pair', jokers))
     for seq in _runs(by_rank.keys(), 4):
         combos.append(Combo('katarik', [by_rank[r][0] for r in seq]))
     pair_ranks = [r for r, cs in by_rank.items() if len(cs) >= 2]

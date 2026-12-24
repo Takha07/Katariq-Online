@@ -72,12 +72,36 @@ class Bug3PairSequenceConsecutive(unittest.TestCase):
 
 
 class Bug4JokerInPair(unittest.TestCase):
-    def test_joker_pair_is_invalid_not_crash(self):
+    def test_joker_with_other_card_is_invalid_not_crash(self):
         self.assertEqual(K.determine_type([joker(), c(7)]), 'invalid')
-        self.assertEqual(K.determine_type([joker('red'), joker('black')]), 'invalid')
+        self.assertEqual(K.determine_type([joker(), joker('black'), c(7)]), 'invalid')
         self.assertIsNone(K.make_combo([joker(), c(7)]))
 
-    def test_game_rejects_joker_pair(self):
+    def test_two_jokers_are_the_strongest_pair(self):
+        jj = K.make_combo([joker('red'), joker('black')])
+        self.assertEqual((jj.type, jj.describe()), ('pair', 'пара джокеров'))
+        for r in range(4, K.THREE + 1):
+            pair = K.make_combo(cards(r, r))
+            self.assertTrue(K.can_beat(jj, pair), r)
+            self.assertFalse(K.can_beat(pair, jj), r)
+        # остальное как у любой пары
+        self.assertFalse(K.can_beat(jj, K.make_combo([c(5)])))
+        self.assertFalse(K.can_beat(jj, K.make_combo(cards(5, 5, 5))))
+        self.assertTrue(K.can_beat(K.make_combo(cards(4, 4, 4)), jj))
+
+    def test_game_two_jokers_beat_two_twos(self):
+        g = K.Game(['A', 'B', 'C'], [False] * 3, rng=random.Random(1))
+        g.turn = 0
+        g.players[0].hand = cards(K.TWO, K.TWO, 9)
+        g.players[1].hand = [joker('red'), joker('black'), c(7), c(9)]
+        g.play(0, g.players[0].hand[:2])
+        self.assertEqual(g.turn, 1)
+        self.assertEqual(g.hint(1).describe(), 'пара джокеров')
+        g.play(1, g.players[1].hand[:2])
+        self.assertEqual(g.current.describe(), 'пара джокеров')
+        self.assertEqual(len(g.players[1].hand), 2)
+
+    def test_game_rejects_joker_with_other_card(self):
         g = K.Game(['A', 'B', 'C'], [False, True, True], rng=random.Random(1))
         g.players[0].hand = [joker(), c(7), c(9)]
         with self.assertRaises(K.GameError):

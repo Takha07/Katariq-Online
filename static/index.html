@@ -8,12 +8,12 @@
 <meta name="mobile-web-app-capable" content="yes">
 <title>Катарик — карточная игра онлайн</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='10' y='6' width='40' height='54' rx='6' fill='%23fff' stroke='%23e0b84a' stroke-width='3'/%3E%3Ctext x='30' y='44' font-size='30' text-anchor='middle' fill='%23c8323c'%3E%E2%99%A5%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/pixel.css?v=10" id="themeCss">
+<link rel="stylesheet" href="/static/pixel.css?v=11" id="themeCss">
 <script>
   // тему ставим до первой отрисовки, чтобы экран не мигал
-  if (localStorage.getItem('katariq.theme') === 'classic') document.getElementById('themeCss').href = '/static/classic.css?v=10';
+  if (localStorage.getItem('katariq.theme') === 'classic') document.getElementById('themeCss').href = '/static/classic.css?v=11';
 </script>
-<link rel="stylesheet" href="/static/common.css?v=10">
+<link rel="stylesheet" href="/static/common.css?v=11">
 </head>
 <body>
 <div id="app">
@@ -153,7 +153,7 @@
         <li><b>Бомба</b> — 4 одинаковые.</li>
         <li><b>Катарик</b> — 4 и больше карт подряд (5-6-7-8). Подряд идут и K-A-2-3, а 3-4 — уже нет.</li>
         <li><b>Цепочка пар</b> — 3 и больше пар подряд (55-66-77).</li>
-        <li>Джокер ходит только одиночной картой.</li>
+        <li><b>Джокер</b> ходит одиночной картой. Два джокера — самая старшая пара. С другими картами не сочетается.</li>
       </ul>
       <p><b>Как бить</b> — той же комбинацией, но старше. Катарик и цепочку пар — той же длины.
         Тройка бьёт одиночную, пару, катарик и цепочку пар. Бомба бьёт всё, а её — только старшая бомба.</p>
@@ -172,7 +172,7 @@
     <button class="btn primary" data-close>Понятно</button>
   </div>
 </div>
-<script src="/static/pixel.js?v=10"></script>
-<script src="/static/app.js?v=10"></script>
+<script src="/static/pixel.js?v=11"></script>
+<script src="/static/app.js?v=11"></script>
 </body>
 </html>
